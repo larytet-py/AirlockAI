@@ -5,6 +5,15 @@ from airlock import audit, sources, sshaccess
 
 
 @pytest.fixture(autouse=True)
+def fresh_fleet_cache():
+    """The 2 s cache of fleet.collect (pages, nav badge) must never carry rows from one test into the next."""
+    from airlock import fleet
+    fleet.invalidate()
+    yield
+    fleet.invalidate()
+
+
+@pytest.fixture(autouse=True)
 def isolated_ssh_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(sshaccess, "KEY", tmp_path / "_ssh" / "id_ed25519")
     monkeypatch.setattr(sshaccess, "CONFIG", tmp_path / "_ssh_config")

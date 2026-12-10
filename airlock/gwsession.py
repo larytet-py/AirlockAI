@@ -79,7 +79,8 @@ def mcp_files(ws: Path) -> None:
 
 def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_login: bool = True, image: str = AGENT_IMAGE,
                           gateway_image: str = GATEWAY_IMAGE, fleet: dict | None = None,
-                          mount_names: list[str] | None = None) -> dict:
+                          mount_names: list[str] | None = None, resume: str | None = None) -> dict:
+    """`resume`: the id of a slept session (a wake); its id, record directory and workspace are reused."""
     env = environment(cfg, env_name)
     if not env.tools:
         raise ConfigError(f"environment {env.name} has no tools configured")
@@ -87,17 +88,17 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
     config_path = Path(config_path or os.environ.get("AIRLOCK_CONFIG") or HOME / "airlock.yaml").resolve()
     from . import fleet as fleetmod
     ff = fleet_fields(**(fleet or {}))
-    sid = secrets.token_hex(4)
+    sid = resume or secrets.token_hex(4)
     token = secrets.token_urlsafe(32)
     with fleetmod.START_LOCK:       # LIF-7: the limit check and the record of the new session are one step
         fleetmod.check_start(cfg, ff["owner"], [env.name])
         d = SESSIONS / sid
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=bool(resume))
         inbox = d / "inbox"
-        inbox.mkdir()
+        inbox.mkdir(exist_ok=bool(resume))
         inbox.chmod(0o700)  # written by the gateway container (same uid); the agent has no access to it
         ws = HOME / "workspaces" / sid
-        ws.mkdir(parents=True)
+        ws.mkdir(parents=True, exist_ok=bool(resume))
         audit = Audit(sid)
         st = {"id": sid, "status": "starting", "mode": "gateway", "environment": env.name, "nodes": [], "image": image,
               "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],

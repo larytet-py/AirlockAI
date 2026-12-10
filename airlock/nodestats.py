@@ -16,10 +16,11 @@ PCT_RE = re.compile(r"^\d{1,3}%$")
 TASKS_RE = re.compile(r"^\d{1,7}/\d{1,7}$")
 
 from . import nodeaccess, runner
-from .config import ConfigError, Node
+from .config import ConfigError, Node, redact
 
 # One fixed command; `; true` keeps the remote exit status 0 when /data does not exist, so rc != 0 means ssh itself failed.
-CMD = ["sh", "-c", "cat /proc/loadavg; echo CORES $(nproc); df -Pk / /data 2>/dev/null; true"]
+CMD = ["sh", "-c", "cat /proc/loadavg; echo CORES $(nproc); grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; "
+                   "df -Pk / /data 2>/dev/null; true"]
 TTL = 15.0
 _cache: dict[str, tuple[float, dict]] = {}
 _lock = threading.Lock()
@@ -28,6 +29,7 @@ _lock = threading.Lock()
 def parse(out: str) -> dict:
     load1 = load5 = load15 = tasks = None
     cores, disks, seen = None, [], set()
+    mem: dict[str, int] = {}
     for ln in out.splitlines():
         parts = ln.split()
         if not parts:
@@ -40,6 +42,8 @@ def parse(out: str) -> dict:
             tasks = parts[3] if TASKS_RE.match(parts[3]) else None
         elif parts[0] == "CORES" and len(parts) == 2 and parts[1].isdigit():
             cores = int(parts[1])
+        elif parts[0] in ("MemTotal:", "MemAvailable:") and len(parts) == 3 and parts[1].isdigit() and parts[2] == "kB":
+            mem[parts[0][:-1]] = int(parts[1]) * 1024
         elif len(parts) >= 6 and parts[1].isdigit() and parts[2].isdigit() and parts[5].startswith("/"):
             key = (parts[0], parts[1])  # same filesystem mounted twice: show it once
             if key in seen:
@@ -49,7 +53,10 @@ def parse(out: str) -> dict:
             mount = parts[5] if MOUNT_RE.match(parts[5]) else "(unprintable mount name)"
             pct = parts[4] if PCT_RE.match(parts[4]) else "-"
             disks.append({"mount": mount, "used": int(parts[2]) * 1024, "size": int(parts[1]) * 1024, "pct": pct})
-    return {"load1": load1, "load5": load5, "load15": load15, "tasks": tasks, "cores": cores, "disks": disks}
+    out = {"load1": load1, "load5": load5, "load15": load15, "tasks": tasks, "cores": cores, "disks": disks}
+    if "MemTotal" in mem and "MemAvailable" in mem and mem["MemTotal"] > 0:     # memory only when the node reported both numbers
+        out["mem_total"], out["mem_used"] = mem["MemTotal"], max(0, mem["MemTotal"] - mem["MemAvailable"])
+    return out
 
 
 def resolve_ip(host: str) -> str | None:
@@ -115,6 +122,14 @@ def ssh_probe(node: Node, timeout: float) -> dict:
     return {**base, "up": True, **parse(r.out)}
 
 
+def safe_probe(node: Node) -> dict:
+    """`probe`, but an unexpected failure of one node is that node being down, never an error for the others (NFR-7)."""
+    try:
+        return probe(node)
+    except Exception as ex:   # noqa: BLE001
+        return {"up": False, "host": node.host, "error": redact(f"probe failed: {ex}")[:200]}
+
+
 def collect(nodes: list[Node]) -> dict[str, dict]:
     now = time.time()
     with _lock:
@@ -122,7 +137,7 @@ def collect(nodes: list[Node]) -> dict[str, dict]:
     todo = [n for n in nodes if n.name not in fresh]
     if todo:
         with ThreadPoolExecutor(max_workers=min(8, len(todo))) as pool:
-            for n, res in zip(todo, pool.map(probe, todo)):
+            for n, res in zip(todo, pool.map(safe_probe, todo)):
                 with _lock:
                     _cache[n.name] = (time.time(), res)
                 fresh[n.name] = res

@@ -48,8 +48,32 @@ def health(node, timeout: float = 5) -> dict:
         return {"name": node.name, "reachable": False, "banner": str(e)}
 
 
+def cmd_nodes_status(a, cfg) -> int:
+    """Every node with its state, load, memory, disk and slots (docs/fleet/FLEET_SRS.md NOD-1); `--json` is what GET /api/fleet/nodes returns."""
+    from . import nodeview
+    snap = nodeview.snapshot(cfg, session.current_user())
+    if a.json:
+        print(json.dumps(snap, indent=2))
+        return 0
+    gb = lambda b: "-" if b is None else f"{b / 2 ** 30:.1f}"   # noqa: E731
+    for r in snap["nodes"]:
+        load = "-" if r["load1"] is None else f"{r['load1']:.2f} {r['load5']:.2f} {r['load15']:.2f}" + (f" /{r['cores']} cores" if r["cores"] else "")
+        disk = " ".join(f"{d['mount']}={d['pct']}" for d in r["disks"]) or "-"
+        slots = f"{r['slots']['used']}/{r['slots']['max']}" if r["slots"]["max"] is not None else f"{r['slots']['used']}/-"
+        print(f"{r['name']:20} {r['state']:11} ec2={r['ec2_state'] or '-':9} load {load:30} mem {gb(r['mem_used'])}/{gb(r['mem_total'])}G  disk {disk}  slots {slots}")
+        for w in r["warnings"]:
+            print(f"{'':20} ! {w}")
+        if r["state"] == "unreachable" and r["error"]:
+            print(f"{'':20} {r['error']}")
+    s = snap["summary"]
+    print(f"{s['up']} of {s['total']} up, {s['unreachable']} unreachable, {s['stopped']} stopped")
+    return 0
+
+
 def cmd_nodes(a, cfg) -> int:
     from .config import add_node, node_spec
+    if a.action == "status":
+        return cmd_nodes_status(a, cfg)
     if a.action == "add":
         if len(a.args) != 2:
             raise ConfigError("usage: airlock nodes add NAME HOST [--exec-mode M] [--user U]")
@@ -567,7 +591,9 @@ def main(argv=None) -> None:
     c = sub.add_parser("config")
     c.add_argument("action", choices=["validate", "export"])
     n = sub.add_parser("nodes")
-    n.add_argument("action", choices=["list", "health", "add", "remove", "set-mode", "tag", "import-aws"])
+    n.add_argument("action", choices=["status", "list", "health", "add", "remove", "set-mode", "tag", "import-aws"], nargs="?", default="status",
+                   help="status (the default): load, memory, disk, EC2 state and slots of every node")
+    n.add_argument("--json", action="store_true", help="status: the same JSON as GET /api/fleet/nodes")
     n.add_argument("args", nargs="*")
     n.add_argument("--label", action="append", default=[], help="tag: add a label")
     n.add_argument("--unlabel", action="append", default=[], help="tag: remove a label")

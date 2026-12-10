@@ -159,6 +159,8 @@ def save_state(st: dict) -> None:
     tmp = p.with_name(p.name + ".tmp")           # atomic: a concurrent reader (the limit check of a parallel start) never sees half a file
     tmp.write_text(json.dumps(st, indent=2))
     os.replace(tmp, p)
+    from . import fleet                          # a changed record makes the 2 s cache of the fleet list stale
+    fleet.invalidate()
 
 
 def list_sessions() -> list[dict]:
@@ -343,22 +345,23 @@ def finish_model_login(ag: str, d: Path, token: str | None) -> None:
 
 
 def start_session(cfg: Config, node_names: list[str], *, model_login: bool = True, mirrors: bool = False,
-                  image: str = IMAGE, ttl: str | None = None, fleet: dict | None = None, mount_names: list[str] | None = None) -> dict:
+                  image: str = IMAGE, ttl: str | None = None, fleet: dict | None = None, mount_names: list[str] | None = None,
+                  resume: str | None = None) -> dict:
     """`mount_names` (a spawn from a template): mount only the source folders with these names (`pick_mounts`); None mounts every
-    enabled folder as before."""
+    enabled folder as before. `resume` (a wake): the id of a slept session whose id, record directory and workspace are reused."""
     nodes = [cfg.node(n) for n in node_names]
     if not nodes:
         raise ConfigError("a session needs at least one node")
     nodeaccess.require_login()
     from . import fleet as fleetmod
     ff = fleet_fields(**(fleet or {}))
-    sid = secrets.token_hex(4)
+    sid = resume or secrets.token_hex(4)
     with fleetmod.START_LOCK:       # LIF-7: the limit check and the record of the new session are one step
         fleetmod.check_start(cfg, ff["owner"], node_names)
         d = SESSIONS / sid
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=bool(resume))
         ws = HOME / "workspaces" / sid
-        ws.mkdir(parents=True)
+        ws.mkdir(parents=True, exist_ok=bool(resume))
         audit = Audit(sid)
         st = {"id": sid, "status": "starting", "mode": "sandbox", "nodes": node_names, "image": image,
               "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],
@@ -487,6 +490,8 @@ def delete_session(sid: str) -> None:
     Audit(sid).log("controller", "session.deleted", **_audit_nodes(st), user=audit_user())
     shutil.rmtree(SESSIONS / sid)
     shutil.rmtree(st.get("workspace") or "", ignore_errors=True)
+    from . import fleet
+    fleet.invalidate()
 
 
 def discard_session(sid: str) -> list[dict]:
@@ -783,6 +788,45 @@ def sleep_session(cfg: Config, sid: str, idle_s: float | None = None) -> dict:
     Audit(sid).log("controller", "session.idle_sleep", **_audit_nodes(st), user="ttl", idle_s=idle_s, status=st["status"],
                    workspace_kept=True)
     return st
+
+
+WAKE_KEEP = ("group", "template", "parent", "mcp", "budget_usd", "ttl", "task", "name", "harness")
+
+
+def wake_session(cfg: Config, config_path, sid: str, user: str) -> dict:
+    """LIF-4 (Wake): start a slept session again through the normal start path (`start_session` or `start_gateway_session`), so every
+    F4 limit applies to its owner and the node access is enabled afresh. The session keeps its id, workspace, owner, name, group,
+    template, budget and TTL. Audited as `session.wake` with the acting user. A session that is not asleep is refused; when the start
+    fails the record goes back to asleep (the workspace is still there) and the error is raised."""
+    st = load_state(sid)
+    if st.get("status") != "stopped" or not st.get("slept_at"):
+        raise ConfigError(f"session {sid} is not asleep (only a session put to sleep after idling can be woken)")
+    if not Path(st.get("workspace") or "").is_dir():
+        raise ConfigError(f"session {sid} has no workspace any more; start a new session instead")
+    slept_at = st["slept_at"]
+    fl = {k: st[k] for k in WAKE_KEEP if st.get(k) not in (None, "", [])}
+    fl["owner"] = st.get("owner") or current_user()
+    try:
+        if st.get("mode") == "gateway":
+            from . import gwsession
+            new = gwsession.start_gateway_session(cfg, config_path, st["environment"], image=st.get("image") or gwsession.AGENT_IMAGE, fleet=fl,
+                                                  mount_names=[mount_name(m) for m in st.get("sources") or []], resume=sid)
+        else:
+            new = start_session(cfg, list(st.get("nodes") or []), image=st.get("image") or IMAGE, fleet=fl,
+                                mount_names=[mount_name(m) for m in st.get("sources") or []], resume=sid)
+    except Exception:
+        try:
+            cur = load_state(sid)
+            cur["slept_at"] = slept_at
+            save_state(cur)
+        except Exception:      # noqa: BLE001 - the original error is the one to report
+            pass
+        raise
+    if st.get("visibility"):
+        new["visibility"] = st["visibility"]
+        save_state(new)
+    Audit(sid).log("controller", "session.wake", **_audit_nodes(new), user=user, slept_s=int(time.time() - slept_at), workspace_kept=True)
+    return new
 
 
 def sweep_idle(cfg: Config) -> dict[str, list[str]]:

@@ -20,6 +20,10 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1a\x1c-\x1f\x7f]")      # keeps \n and \t (and \x1b is handled by ANSI first)
 
 
+class Unavailable(ConfigError):
+    """The session has no terminal to show (not running, or no tmux in its image): not an error of the request."""
+
+
 DOCKER_TIMEOUT = 15.0   # seconds: a hung docker exec must not hang the web request
 
 def clean(text: str) -> str:
@@ -50,7 +54,7 @@ def _live(sid: str, user: str | None = None, cfg=None, action: str = "peek") -> 
     if cfg is not None and user:
         fleet.require(cfg, user, action, st)
     if st.get("status") != "running":
-        raise ConfigError(f"session {sid} is not running")
+        raise Unavailable(f"session {sid} is not running")
     return st
 
 
@@ -58,9 +62,9 @@ def _tmux(sid: str, *args: str):
     return session.docker("exec", f"air-agent-{sid}", "tmux", *args, check=False, timeout=DOCKER_TIMEOUT)
 
 
-def _unavailable(p) -> ConfigError:
+def _unavailable(p) -> Unavailable:
     why = redact((p.stderr or "").strip().splitlines()[0][:160]) if (p.stderr or "").strip() else f"exit {p.returncode}"
-    return ConfigError(f"not available for this session (no tmux terminal named {session.TMUX_SESSION}; an image built before the "
+    return Unavailable(f"not available for this session (no tmux terminal named {session.TMUX_SESSION}; an image built before the "
                        f"fleet console has none): {why}")
 
 
@@ -101,6 +105,7 @@ def send(sid: str, text: str, user: str, cfg=None) -> None:
     if p.returncode:
         raise _unavailable(p)
     Audit(sid).log(user, "session.send", user=user, text=redact(text), **session._audit_nodes(st))
+    fleet.invalidate()
 
 
 def broadcast(ids: list[str], text: str, user: str, cfg=None) -> dict:

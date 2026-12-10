@@ -109,14 +109,32 @@ def header_row(owner: str, cols: int = 7) -> str:
     return (f'<tr class=grouphead><td colspan={cols} style="background:#8881;font-weight:600">owner: {html.escape(owner)}</tr>')
 
 
-def filter_bar(base: str, who: str, group: str) -> str:
-    """Links (so the state is in the URL and survives reloads): mine | all, and group by owner | no grouping."""
+STRIP_FILTERS = (*fleet.STATES, "stuck")
+
+
+def norm_state(v: str) -> str:
+    """The `?state=` filter of the session lists: a fleet state, `stuck`, or nothing."""
+    return v if v in STRIP_FILTERS else ""
+
+
+def matches_state(row, state: str) -> bool:
+    """Does the fleet row `row` belong to the `state` filter ("" keeps everything; `stuck` is the flag, the rest are states)?"""
+    if not state:
+        return True
+    if row is None:
+        return False
+    return "stuck" in row.flags if state == "stuck" else row.state == state
+
+
+def filter_bar(base: str, who: str, group: str, state: str = "") -> str:
+    """Links (so the state is in the URL and survives reloads): mine | all, and group by owner | no grouping. `state` (the strip's
+    filter) is kept in every link."""
     import html
     from urllib.parse import urlencode
     sep = "&" if "?" in base else "?"
 
     def link(label: str, w: str, g: str, on: bool) -> str:
-        q = urlencode({k: v for k, v in (("who", w), ("group", g)) if v and not (k == "who" and v == "all")})
+        q = urlencode({k: v for k, v in (("who", w), ("group", g), ("state", state)) if v and not (k == "who" and v == "all")})
         href = html.escape(base + (sep + q if q else ""))
         return f'<b>{label}</b>' if on else f'<a class=lnk href="{href}">{label}</a>'
     return ('<div class=hint style="margin:.2rem 0">Show: ' + link("mine", "mine", group, who == "mine") + " | " + link("all", "all", group, who == "all")
@@ -168,3 +186,38 @@ def quotas_html(cfg: Config, me: str) -> str:
             f'<div class=tablewrap><table aria-label="Limits per user" style="min-width:420px"><thead><tr><th>User<th>Sessions<th>Limit</tr></thead><tbody>{urows}</tbody></table></div>'
             f'<div class=tablewrap><table aria-label="Slots per node" style="min-width:420px"><thead><tr><th>Node or environment<th>In use<th>Slots</tr></thead><tbody>{nrows}</tbody></table></div>'
             f'{forms}')
+
+
+# ------------------------------------------------------------------ the summary strip (FLT-9)
+
+def strip_html(base: str, who: str, group: str, state: str, data: dict) -> str:
+    """The strip above a session list: a count per state, stuck, overlapping, spend today and slots. A count is a link that filters the
+    list (`?state=...`, kept in the URL next to who and group); the active filter is shown as text with a "clear" link. `data` is
+    `fleet.strip(...)`, so the numbers are `fleet.summary()` of the same rows."""
+    import html
+    from urllib.parse import urlencode
+    e = html.escape
+    sep = "&" if "?" in base else "?"
+
+    def href(st: str) -> str:
+        q = urlencode({k: v for k, v in (("who", who), ("group", group), ("state", st)) if v and not (k == "who" and v == "all")})
+        return e(base + (sep + q if q else ""))
+
+    def item(label: str, n, st: str) -> str:
+        on = state == st
+        body = f'{e(label)} <b>{n}</b>'
+        if n is None:
+            return f'<span class=sc title="not available yet">{e(label)} <b>n/a</b></span>'
+        if on:
+            return f'<span class="sc on" aria-current=true>{body} <a class=lnk href="{href("")}">clear</a></span>'
+        return f'<a class=sc href="{href(st)}" title="Show only: {e(label)}">{body}</a>'
+    by = data["by_state"]
+    parts = [item(s, by.get(s, 0), s) for s in fleet.STATES] + [item("stuck", data["stuck"], "stuck"), item("overlapping", data.get("overlapping"), "overlapping")]
+    sl = data.get("slots")
+    parts.append(f'<a class=sc href="/nodes" title="Session slots in use on the nodes that have a limit">slots <b>{sl["used"]}/{sl["max"]}</b></a>' if sl
+                 else '<span class=sc title="no node_slots limit is set">slots <b>no limit</b></span>')
+    parts.append('<span class=sc title="no cost source yet">spend today <b>n/a</b></span>')
+    return ('<style>.strip{display:flex;flex-wrap:wrap;gap:.35rem .5rem;margin:.4rem 0}.sc{padding:.15rem .6rem;border:1px solid var(--line);'
+            'border-radius:999px;font-size:.85rem;color:CanvasText;text-decoration:none;white-space:nowrap}a.sc:hover{border-color:var(--accent)}'
+            '.sc.on{border-color:var(--accent);background:var(--hover)}.sc b{font-variant-numeric:tabular-nums}</style>'
+            f'<div class=strip role=group aria-label="Fleet summary">{"".join(parts)}</div>')

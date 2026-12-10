@@ -8,7 +8,7 @@ pytestmark = pytest.mark.ui
 
 PAGES = [("ec2", "/?tab=ec2"), ("prod", "/prod"), ("inbox", "/inbox"), ("peek", f"/sessions/{RUNNING}/peek"), ("settings", "/settings"),
          ("audit", f"/audit/{RUNNING}"), ("audit-gw", f"/audit/{BLOCKED_GW}"), ("access", "/settings/access"), ("peek-markup", f"/sessions/{MARKUP}/peek"),
-         ("node-sources", "/nodes/JohnTestApi/sources"), ("spawn", "/spawn")]
+         ("node-sources", "/nodes/JohnTestApi/sources"), ("spawn", "/spawn"), ("nodes", "/nodes"), ("peek-gw", f"/sessions/{BLOCKED_GW}/peek")]
 WIDTHS = (1280, 390)
 
 

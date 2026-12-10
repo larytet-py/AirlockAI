@@ -172,6 +172,32 @@ def make_spawn(app: FastAPI, config_path, nav_html, base_css: str, start_async, 
             to = "/prod"
         return reply(request, 200, {"ok": True, "id": sid, "status": st["status"], "message": f"session {sid} killed"}, ok_to=to, err_to=to)
 
+    # ------------------------------------------------------------------ wake
+    @app.post("/api/fleet/sessions/{sid}/wake")
+    async def api_wake(sid: str, request: Request):
+        """Start a sleeping session again (same id and workspace) through the normal start path, so the owner's limits apply. Needs the
+        `send` action of `fleet.can`. A browser form post starts it in the background and returns to the list."""
+        to = back_path(request)
+        try:
+            st = guard.session("send", sid)                  # hidden or missing: 404, the same answer
+        except HTTPException as ex:
+            return refused(request, ex, to)
+        if st.get("mode") == "gateway":
+            to = "/prod"
+        if st.get("status") != "stopped" or not st.get("slept_at"):
+            return reply(request, 409, {"error": f"session {sid} is not asleep (only a session put to sleep after idling can be woken)"},
+                         ok_to=to, err_to=to)
+        cfg, me = load_config(config_path), fleet.acting()
+        if wants_html(request):
+            return start_async([(sid, lambda: _as(me, lambda: session.wake_session(cfg, config_path, sid, me)))], to)
+        try:
+            new = session.wake_session(cfg, config_path, sid, me)
+        except ConfigError as ex:
+            return reply(request, 409, {"error": str(ex)}, ok_to=to, err_to=to)
+        except RuntimeError as ex:
+            return reply(request, 500, {"error": str(ex)}, ok_to=to, err_to=to)
+        return reply(request, 200, {"ok": True, "id": sid, "status": new["status"], "message": f"session {sid} woken"}, ok_to=to, err_to=to)
+
     # ------------------------------------------------------------------ group
     @app.post("/api/fleet/sessions/{sid}/group")
     async def api_group(sid: str, request: Request):

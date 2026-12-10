@@ -18,7 +18,7 @@ from .audit import Audit
 from .config import (HOME, ConfigError, claude_token_status, load_config, parse_kv, remove_claude_oauth_token,
                      save_claude_oauth_token)
 from .patterns import PatternError
-from .ui_roles import arrange, filter_bar, header_row, norm_group, norm_who
+from .ui_roles import arrange, filter_bar, header_row, matches_state, norm_group, norm_state, norm_who, strip_html
 from .ui_kit import KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, edit_name, kebab, kit_tail, menu, mi_act, mi_post, post_btn
 
 SID = re.compile(r"^[a-f0-9]{6,32}$")
@@ -217,12 +217,14 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
         return (f'<form method=post action="/prod/envs/{e(env.name)}/tools" class=add>{rows}<button class="btn primary mini">Save tools</button> '
                 f'<button type=button class="btn mini" data-hide=tools{i}>Cancel</button></form>')
 
-    def session_rows(who: str = "all", group: str = "") -> str:
+    def session_rows(who: str = "all", group: str = "", state: str = "") -> tuple[str, str]:
+        """(table rows, the summary strip above them); the strip counts what the user may see, after the mine/all filter."""
         out = ""
         cfg, me = load_config(config_path), fleet.acting()
-        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="gateway")}
+        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="gateway", cached=True)}
         mine = [s for s in fleet.visible(cfg, me, session.list_sessions()) if s.get("mode") == "gateway"]
-        for head, s in arrange(mine, who, group, me):
+        strip = strip_html("/prod", who, group, state, fleet.strip(cfg, me, [r for r in frs.values() if who != "mine" or r.owner == me]))
+        for head, s in arrange([s for s in mine if matches_state(frs.get(s["id"]), state)], who, group, me):
             if head is not None:
                 out += header_row(head)
             sid = s["id"]
@@ -237,16 +239,19 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
                 else:
                     left = "expired" if exp and exp < time.time() else ("until " + time.strftime("%a %H:%M", time.localtime(exp)) if exp else "")
                     kube = f'<div class=sub{" style=color:var(--bad)" if exp and exp < time.time() + 3600 else ""}>k8s token {left}</div>'
-                kube += post_btn("↻ refresh token", f"/prod/sessions/{sid}/kube-refresh", "x", "1", cls="btn mini",
-                                 title="get a new token on this machine (may open the browser to sign in)")
+                if fleet.can(me, "send", s, cfg):      # the owner or an operator
+                    kube += post_btn("↻ refresh token", f"/prod/sessions/{sid}/kube-refresh", "x", "1", cls="btn mini",
+                                     title="get a new token on this machine (may open the browser to sign in)")
             out += session_row(s, kind="psess", form="psbulk", rm="/prod/sessions/bulk-remove", stop="/prod/sessions/bulk-stop",
                                metrics=metrics, where=s.get("environment", ""), extra=kube, fr=frs.get(sid))
-        return out or '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No PROD sessions. Tick a cluster and click Start session.</tr>'
+        return (out or '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">' + (
+            "No PROD sessions. Tick a cluster and click Start session." if not state else "No PROD sessions in this state.") + '</tr>'), strip
 
     # ------------------------------------------------------------------ pages
     @app.get("/prod", response_class=HTMLResponse)
-    def prod_page(error: str = "", info: str = "", who: str = "", group: str = ""):
-        who, group = norm_who(who), norm_group(group)
+    def prod_page(error: str = "", info: str = "", who: str = "", group: str = "", state: str = ""):
+        who, group, state = norm_who(who), norm_group(group), norm_state(state)
+        srows, strip = session_rows(who, group, state)
         cfg = load_config(config_path)
         ctx = "".join(f'<option value="{e(c)}">' for c in E.kubectl_contexts())
         checks = " ".join(f'<label><input type=checkbox name="on_{t}" value=1 {"checked" if t == "kubernetes" else ""}> {t}</label>' for t in sorted(E.TOOLS))
@@ -260,11 +265,11 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
             bar_btn("Stop only", "psbulk", "/prod/sessions/bulk-stop", need="live", only=True),
             bcast_field("psbulk")])
         body = PAGE.format(base_css=base_css, css=CSS, kit_css=KIT_CSS, kit=kit_tail(), nav=nav_html("prod"), error=e(error), info=e(info),
-                           envrows=env_rows(cfg), ctx_options=ctx, tool_checks=checks, waiting=access["waiting"](), sessions=session_rows(who, group),
+                           envrows=env_rows(cfg), ctx_options=ctx, tool_checks=checks, waiting=access["waiting"](), sessions=srows,
                            patterns=access["fragment"](), access_css=access["css"], access_js=access["js"], env_bar=env_bar, sess_bar=sess_bar,
                            sess_hint=f'{sum(1 for s in gw if s["status"] == "running")} running',
                            prune=prune_button("/prod/sessions/prune", sum(1 for s in gw if session_dead(s))))
-        body = body.replace("<div class=tablewrap><table id=sess", filter_bar("/prod", who, group) + "<div class=tablewrap><table id=sess", 1)
+        body = body.replace("<div class=tablewrap><table id=sess", strip + filter_bar("/prod", who, group, state) + "<div class=tablewrap><table id=sess", 1)
         if not adm:                                                  # GOV-1: only admins add environments
             body = re.sub(r"<details><summary class=btn.*?</details>", "", body, count=1, flags=re.S)
         return tab_response(body)
@@ -421,7 +426,9 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
     @app.post("/prod/envs/refresh")
     def env_refresh(sel: list[str] = Form([])):
         """New kubectl credentials for these clusters: runs the context's login plugin on this machine (it may open the browser),
-        then hands the new token to every running session of the cluster and probes the cluster again."""
+        then hands the new token to every running session of the cluster and probes the cluster again. Shared settings: admin only."""
+        guard.admin()
+
         def go():
             if not sel:
                 raise ConfigError("select at least one cluster")

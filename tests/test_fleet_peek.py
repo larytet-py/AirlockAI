@@ -241,7 +241,7 @@ def test_keyboard_handler_ignores_keys_while_an_input_has_focus():
     for key in ("'j'", "'k'", "'x'", "'b'", "'n'", "'Enter'", "'?'", "test(ev.key)"):
         assert guard < (handler.rindex(f"ev.key==={key}") if key != "test(ev.key)" else handler.index(key)), key
     assert handler.index("ev.ctrlKey||ev.metaKey||ev.altKey") < guard
-    assert "classList.contains('bcast')" in KIT_JS[start:start + 400] and "location.href=['/?tab=ec2','/prod','/inbox','/settings']" in handler
+    assert "classList.contains('bcast')" in KIT_JS[start:start + 400] and "location.href=['/?tab=ec2','/prod','/inbox','/settings','/nodes']" in handler
     assert all(k in KIT_HTML for k in ("<kbd>b</kbd>", "<kbd>n</kbd>", "<kbd>1</kbd>"))
 
 

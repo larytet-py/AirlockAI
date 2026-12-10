@@ -154,9 +154,9 @@ def _proposals(now: float, store: PatternStore | None, cfg: Config | None, user:
     return out
 
 
-def _done(cfg: Config | None, user: str | None, now: float) -> list[Item]:
+def _done(cfg: Config | None, user: str | None, now: float, cached: bool = False) -> list[Item]:
     out = []
-    for r in fleet.collect(cfg, user):
+    for r in fleet.collect(cfg, user, cached=cached):
         if r.unseen:
             ts = r.since or now
             out.append(Item(id=done_id(r.id), kind="done", session=r.id, owner=r.owner, tool="", args={}, risk="", ts=ts,
@@ -164,12 +164,12 @@ def _done(cfg: Config | None, user: str | None, now: float) -> list[Item]:
     return out
 
 
-def items(cfg: Config | None = None, user: str | None = None, *, store: PatternStore | None = None) -> list[Item]:
+def items(cfg: Config | None = None, user: str | None = None, *, store: PatternStore | None = None, cached: bool = False) -> list[Item]:
     """Everything waiting for a human, oldest first. A source that fails (a damaged store) is skipped, never the whole list."""
     now = time.time()
     user = user or fleet.acting()
     out: list[Item] = []
-    for part in (lambda: _approvals(now, cfg, user), lambda: _proposals(now, store, cfg, user), lambda: _done(cfg, user, now)):
+    for part in (lambda: _approvals(now, cfg, user), lambda: _proposals(now, store, cfg, user), lambda: _done(cfg, user, now, cached)):
         try:
             out += part()
         except Exception:      # noqa: BLE001 - one broken source must not hide the others
@@ -177,8 +177,9 @@ def items(cfg: Config | None = None, user: str | None = None, *, store: PatternS
     return sorted(out, key=lambda i: (i.ts, i.id))
 
 
-def count(cfg: Config | None = None, user: str | None = None) -> int:
-    return len(items(cfg, user))
+def count(cfg: Config | None = None, user: str | None = None, *, cached: bool = False) -> int:
+    """`cached=True` (the nav badge) reuses the 2 s `fleet.collect` result instead of asking docker on every page render."""
+    return len(items(cfg, user, cached=cached))
 
 
 def waiting_count(cfg: Config | None = None, user: str | None = None, *, store: PatternStore | None = None) -> int:
@@ -254,4 +255,5 @@ def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None,
         fleet.mark_seen(a, user)
         audit_sid = a
     Audit(audit_sid).log(user, "inbox.decide", user=user, item=item_id, item_kind=kind, decision=dec, tool=tool)
+    fleet.invalidate()
     return {"id": item_id, "kind": kind, "decision": dec, "user": user}

@@ -11,7 +11,7 @@ Patterns, by the spec's ids:
   P4 bulk bar on selection          bulk_bar(), row checkboxes     <tr data-kind data-key>, <input class=rowsel>
   P5 row menu                       kebab() + menu()               the ⋯ button and right-click open the same menu
   P6 two clicks for destructive     data-arm="Question?"           first click arms (red), second within 3 s runs
-  P8 keyboard                       j k x s b n 1-4 Enter Del m ? Esc
+  P8 keyboard                       j k x s b n 1-5 Enter Del m ? Esc
 """
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ KIT_HTML = """<form id=act method=post hidden></form>
 <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>move between rows</dd><dt><kbd>x</kbd></dt><dd>tick the row</dd>
 <dt><kbd>s</kbd></dt><dd>start a session on the node (or on the ticked nodes)</dd><dt><kbd>Enter</kbd></dt><dd>open claude for the session</dd>
 <dt><kbd>b</kbd></dt><dd>broadcast to the ticked sessions</dd><dt><kbd>n</kbd></dt><dd>next session that needs you (blocked or done)</dd>
-<dt><kbd>1</kbd>&ndash;<kbd>4</kbd></dt><dd>EC2, PROD, Inbox, Settings</dd><dt><kbd>Del</kbd></dt><dd>remove the session (press twice if it is running)</dd><dt><kbd>m</kbd></dt><dd>open the row menu</dd>
+<dt><kbd>1</kbd>&ndash;<kbd>5</kbd></dt><dd>EC2, PROD, Inbox, Settings, Nodes</dd><dt><kbd>Del</kbd></dt><dd>remove the session (press twice if it is running)</dd><dt><kbd>m</kbd></dt><dd>open the row menu</dd>
 <dt><kbd>Esc</kbd></dt><dd>close the menu, clear the selection</dd></dl>
 <p style="margin:.8rem 0 0;text-align:right"><button class=btn type=button onclick="this.closest('dialog').close()">Close</button></p></dialog>"""
 
@@ -209,7 +209,7 @@ document.addEventListener('keydown',ev=>{
   if($('#keys')&&$('#keys').open)return;
   if(ev.key==='Escape'){if($$('input.rowsel:checked').length){clearTicks();syncBars()}else setCursor(null);return}
   if(ev.key==='?'){ev.preventDefault();$('#keys').showModal();return}
-  if(/^[1-4]$/.test(ev.key)){location.href=['/?tab=ec2','/prod','/inbox','/settings'][+ev.key-1];return}   // views, as the tabs
+  if(/^[1-5]$/.test(ev.key)){location.href=['/?tab=ec2','/prod','/inbox','/settings','/nodes'][+ev.key-1];return}   // views, as the tabs
   if(ev.key==='b'){const f=$('.bbar:not([hidden]) input.bcast');if(f){ev.preventDefault();f.focus()}return}   // broadcast to the ticked sessions
   if(ev.key==='n'){const need=$$('tr[data-kind]').filter(r=>r.offsetParent!==null&&(r.dataset.state==='blocked'||r.dataset.state==='done'));
     if(need.length){const i=need.indexOf(cursorRow);setCursor(need[(i+1)%need.length])}return}   // next session that needs you

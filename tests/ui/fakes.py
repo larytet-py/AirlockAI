@@ -83,6 +83,32 @@ else:
 KUBECTL = '#!/bin/sh\nif [ "$1" = config ] && [ "$2" = view ]; then echo \'{"clusters":[{"name":"c","cluster":{"server":"https://k.invalid"}}],"users":[{"name":"u","user":{"token":"t"}}],"contexts":[{"name":"uat-ctx","context":{"cluster":"c","user":"u"}}]}\'; exit 0; fi\nif [ "$1" = config ]; then echo uat-ctx; exit 0; fi\necho "Unable to connect to the server (fake)" >&2\nexit 1\n'
 
 
+SSH = r'''#!/bin/sh
+# fake ssh: prints $FAKE_SSH_DIR/<host>.txt for the host (the last argument before --), else fails like an unreachable host
+h=""
+for a in "$@"; do [ "$a" = "--" ] && break; h="$a"; done
+h="${h##*@}"
+if [ -n "$FAKE_SSH_DIR" ] && [ -f "$FAKE_SSH_DIR/$h.txt" ]; then cat "$FAKE_SSH_DIR/$h.txt"; exit 0; fi
+echo 'ssh: fake, no network' >&2
+exit 255
+'''
+AWS = r'''#!/bin/sh
+# fake aws: describe-instances answers from $FAKE_AWS_DIR/states.json, start-instances is logged and flips the state to pending
+d="$FAKE_AWS_DIR"
+case "$*" in
+  *describe-instances*) cat "$d/states.json" 2>/dev/null || echo '[]' ;;
+  *start-instances*) echo "$*" >> "$d/calls.log"; echo '{}' ;;
+  *) echo '{}' ;;
+esac
+'''
+NODES_BASE = BASE.replace("  - {name: JohnTestApi, host: 10.0.1.11}\n  - {name: JaneTestApi, host: 10.0.1.12}\n",
+                          "  - {name: JohnTestApi, host: 10.0.1.11, instance_id: i-0aaa}\n  - {name: JaneTestApi, host: 10.0.1.12, instance_id: i-0bbb}\n"
+                          "  - {name: JoeTestApi, host: 10.0.1.13, instance_id: i-0ccc}\n  - {name: JillTestApi, host: 10.0.1.14}\n")
+NODES_ENV = {"USER_NAME": "tester", "USER_PASSWORD": "not-a-secret"}
+LOAD_OK = "0.50 0.40 0.30 2/913 77\nCORES 4\nMemTotal: 16777216 kB\nMemAvailable: 8388608 kB\nFilesystem 1K-blocks Used Available Use% Mounted on\n/dev/a 104857600 52428800 52428800 50% /\n"
+LOAD_HOT = "9.50 8.40 7.30 12/913 77\nCORES 4\nMemTotal: 16777216 kB\nMemAvailable: 1048576 kB\nFilesystem 1K-blocks Used Available Use% Mounted on\n/dev/a 104857600 93323264 11534336 89% /\n"
+
+
 def write_exe(path: Path, text: str) -> None:
     path.write_text(text.replace("__PY__", sys.executable))
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
@@ -91,7 +117,8 @@ def write_exe(path: Path, text: str) -> None:
 class Site:
     """One home directory plus the config and fakes of one app instance."""
 
-    def __init__(self, root: Path, extra_cfg: str = "", visibility: str = ""):
+    def __init__(self, root: Path, extra_cfg: str = "", visibility: str = "", base: str | None = None, extra_env: dict | None = None):
+        self.extra_env = extra_env or {}
         self.root = root
         self.home = root / "home"
         self.bin = root / "bin"
@@ -100,9 +127,12 @@ class Site:
             p.mkdir(parents=True)
         write_exe(self.bin / "docker", DOCKER)
         write_exe(self.bin / "kubectl", KUBECTL)
-        write_exe(self.bin / "ssh", "#!/bin/sh\necho 'ssh: fake, no network' >&2\nexit 255\n")
+        write_exe(self.bin / "ssh", SSH)
+        write_exe(self.bin / "aws", AWS)
+        (self.root / "ssh-out").mkdir()
+        (self.root / "aws").mkdir()
         self.config = root / "airlock.yaml"
-        self.config.write_text(BASE + extra_cfg)
+        self.config.write_text((BASE if base is None else base) + extra_cfg)
         self.running: list[str] = []
         self.seed(visibility)
 
@@ -111,7 +141,20 @@ class Site:
         e.update(AIRLOCK_HOME=str(self.home), AIRLOCK_CONFIG=str(self.config), HOME=str(self.root / "userhome"), AIRLOCK_USER="alice",
                  FAKE_DOCKER_DIR=str(self.docker), PATH=f"{self.bin}{os.pathsep}{e.get('PATH', '')}", PYTHONUNBUFFERED="1")
         (self.root / "userhome").mkdir(exist_ok=True)
+        e.update(FAKE_SSH_DIR=str(self.root / "ssh-out"), FAKE_AWS_DIR=str(self.root / "aws"), **self.extra_env)
         return e
+
+    # ---- the Nodes page: what the fake ssh answers for a host, and what the fake aws reports
+    def ssh_says(self, host: str, text: str | None) -> None:
+        f = self.root / "ssh-out" / f"{host}.txt"
+        f.unlink(missing_ok=True) if text is None else f.write_text(text)
+
+    def ec2_states(self, states: dict) -> None:
+        (self.root / "aws" / "states.json").write_text(json.dumps([[i, s] for i, s in states.items()]))
+
+    def aws_calls(self) -> list[str]:
+        f = self.root / "aws" / "calls.log"
+        return f.read_text().splitlines() if f.exists() else []
 
     # ---- records
     def session(self, sid, mode="sandbox", status="running", up=True, **kw):

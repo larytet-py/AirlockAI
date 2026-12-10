@@ -17,7 +17,7 @@ import json
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from . import audit as audit_mod
@@ -425,13 +425,47 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
         ctx=num(st.get("ctx")), visibility=st.get("visibility") if st.get("visibility") in FLEET_VISIBILITIES else "")
 
 
-def collect(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, mode: str | None = None) -> list[SessionRow]:
-    """Every session (of one `mode` when given). One `docker inspect` and one `docker stats` for all of them. A failing docker call
+CACHE_TTL = 2.0                 # NFR-6: the whole `collect` result is reused for 2 s by pages and the nav badge (cached=True)
+_cache: dict[tuple, tuple[float, list]] = {}
+_cache_lock = threading.Lock()
+
+
+def invalidate() -> None:
+    """Drop every cached `collect` result. Called by every state-changing action (start, stop, kill, wake, decide, send, seen, group)."""
+    with _cache_lock:
+        _cache.clear()
+
+
+def _cache_key(cfg, user: str, detached: bool, mode: str | None) -> tuple:
+    return (user, bool(detached), mode or "", str(session.SESSIONS), json.dumps(getattr(cfg, "fleet", None) or {}, sort_keys=True, default=str))
+
+
+def collect(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, mode: str | None = None,
+            cached: bool = False) -> list[SessionRow]:
+    """With `cached=True` (pages, the nav badge) a result younger than CACHE_TTL for the same user, mode and policy is reused (copies of
+    the rows); the default is the uncached path, which tests that count docker calls rely on.
+
+    Every session (of one `mode` when given). One `docker inspect` and one `docker stats` for all of them. A failing docker call
     or a session that cannot be read degrades that row (flag `error`), never the whole list.
 
     `detached=True` also asks each live session's tmux for its client count (one `docker exec` each, so only pages and the API
     that show the rows ask for it); without it the `detached` flag is never set."""
-    now, user = time.time(), user or acting()
+    user = user or acting()
+    key = _cache_key(cfg, user, detached, mode) if cached else None
+    if key is not None:
+        with _cache_lock:
+            hit = _cache.get(key)
+        if hit and time.time() - hit[0] < CACHE_TTL:
+            return [replace(r) for r in hit[1]]
+    rows = _collect(cfg, user, detached=detached, mode=mode)
+    if key is not None:
+        with _cache_lock:
+            _cache[key] = (time.time(), [replace(r) for r in rows])
+    return rows
+
+
+def _collect(cfg: Config | None, user: str, *, detached: bool, mode: str | None) -> list[SessionRow]:
+    now = time.time()
     stuck = stuck_after_s(cfg)
     try:
         stats: dict | None = session.session_stats(sizes=False)
@@ -468,6 +502,25 @@ def summary(rows: list[SessionRow]) -> dict:
     return {"total": len(rows), "by_state": by_state, "stuck": sum("stuck" in r.flags for r in rows),
             "detached": sum("detached" in r.flags for r in rows), "unseen": sum(r.unseen for r in rows),
             "groups": sorted({r.group for r in rows if r.group})}
+
+
+def slot_use(cfg: Config | None, user: str) -> dict:
+    """Session slots per target (node or gateway environment) that has a `fleet.node_slots` limit: {name: {"used", "max"}}. `used`
+    counts only the sessions `user` may see (running or starting), so a hidden session never shows in a count; `max` is capacity."""
+    slots = _policy(cfg).get("node_slots") or {}
+    held = [s for s in _holding(time.time()) if can(user, "see", s, cfg)]
+    return {t: {"used": sum(t in _targets(s) for s in held), "max": n} for t, n in slots.items()}
+
+
+def strip(cfg: Config | None, user: str, rows: list[SessionRow]) -> dict:
+    """The summary strip above the session list (FLT-9): `summary(rows)` plus `overlapping` (None = n/a until F8's collision
+    detection), `spend_today` (None = n/a until a cost source exists) and the slot totals over the nodes that have a limit (None when
+    no limit is set)."""
+    out = summary(rows)
+    use = slot_use(cfg, user)
+    out.update(overlapping=None, spend_today=None,
+               slots={"used": sum(v["used"] for v in use.values()), "max": sum(v["max"] for v in use.values())} if use else None)
+    return out
 
 
 def snapshot(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, who: str = "all", group: str = "") -> dict:

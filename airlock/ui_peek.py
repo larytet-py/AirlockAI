@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from . import peek as P
 from . import session
 from . import fleet
-from .config import ConfigError, load_config
+from .config import ConfigError, load_config, redact
 from .ui_kit import ARM_JS, KIT_CSS
 
 e = html.escape
@@ -42,7 +42,7 @@ async function refresh(){if(busy||document.hidden)return;busy=true;
   try{const n=Math.max(1,Math.min(@MAX@,parseInt(document.getElementById('lines').value,10)||@DEF@));
     const r=await fetch('/api/fleet/sessions/'+SID+'/peek?lines='+n,{headers:{accept:'application/json'}});const j=await r.json();
     if(!r.ok){say(j.error||('error '+r.status),true);return}
-    setBlocked(j.state==='blocked',j.reason);
+    setBlocked(j.state==='blocked'||j.available===false,j.available===false?'there is no terminal to type into':j.reason);
     const near=out.scrollHeight-out.scrollTop-out.clientHeight<40;out.textContent=j.text;if(near)out.scrollTop=out.scrollHeight;
     stamp.textContent='updated '+new Date().toLocaleTimeString()}
   catch(x){say('peek failed',true)}finally{busy=false}}
@@ -73,9 +73,13 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str, guard=None) ->
     def api_peek(sid: str, lines: str = str(P.LINES_DEFAULT)):
         try:
             cfg = load_config(config_path)
-            text = P.peek(sid, lines, user=fleet.acting(), cfg=cfg)
+            n = P.clamp_lines(lines)
+            try:
+                text, available = P.peek(sid, n, user=fleet.acting(), cfg=cfg), True
+            except P.Unavailable as ex:        # a stopped or terminal-less session is a normal answer to the poll, not an error
+                text, available = redact(f"No terminal to show: {ex}."), False
             row = fleet.collect_one(session.load_state(sid), fleet.acting(), cfg)
-            return {"id": sid, "lines": P.clamp_lines(lines), "text": text, "state": row.state, "reason": row.reason}
+            return {"id": sid, "lines": n, "text": text, "state": row.state, "reason": row.reason, "available": available}
         except ConfigError as ex:
             return fail(ex)
 

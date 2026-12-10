@@ -29,8 +29,8 @@ def free_port() -> int:
 
 
 class App:
-    def __init__(self, tmp: Path, name: str, extra_cfg: str = "", visibility: str = ""):
-        self.site = Site(tmp / name, extra_cfg, visibility)
+    def __init__(self, tmp: Path, name: str, extra_cfg: str = "", visibility: str = "", **site_kw):
+        self.site = Site(tmp / name, extra_cfg, visibility, **site_kw)
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.log = (tmp / f"{name}.log").open("w")
@@ -66,6 +66,18 @@ def tmp_root(tmp_path_factory):
 @pytest.fixture(scope="session")
 def app(tmp_root):
     a = App(tmp_root, "plain")
+    yield a
+    a.stop()
+
+
+@pytest.fixture(scope="session")
+def nodes_app(tmp_root):
+    """An app whose nodes have EC2 instances and a node login, with a fake ssh that answers from files and a fake aws (T-F6 in a browser)."""
+    from fakes import NODES_BASE, NODES_ENV, LOAD_HOT, LOAD_OK
+    a = App(tmp_root, "nodes", "fleet:\n  node_slots: {JohnTestApi: 2, JaneTestApi: 1}\n", base=NODES_BASE, extra_env=NODES_ENV)
+    a.site.ssh_says("10.0.1.11", LOAD_HOT)
+    a.site.ssh_says("10.0.1.12", LOAD_OK)
+    a.site.ec2_states({"i-0aaa": "running", "i-0bbb": "running", "i-0ccc": "stopped"})
     yield a
     a.stop()
 

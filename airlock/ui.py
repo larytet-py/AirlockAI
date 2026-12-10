@@ -21,7 +21,8 @@ from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import awsimport, fleet, inbox, nodeaccess, nodestats, session, sources, sshaccess
-from .ui_roles import (SHARED_HOST_NOTICE, Guard, arrange, filter_bar, header_row, norm_group, norm_who, quotas_html)
+from .ui_roles import (SHARED_HOST_NOTICE, Guard, arrange, filter_bar, header_row, matches_state, norm_group, norm_state, norm_who, quotas_html,
+                       strip_html)
 from .ui_kit import (KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, copy_pill, edit_name, kebab, kit_tail, menu, mi_act, mi_link, mi_post,
                      post_btn)
 from .audit import Audit
@@ -170,6 +171,11 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
         kill = (f'<div data-liveonly>' + post_btn("Kill", f"/api/fleet/sessions/{sid}/kill", "confirm", "1", cls="btn danger mini",
                                                    arm="Kill?", title="Kill switch: revoke the ssh key, close egress, stop the session",
                                                    aria=f"Kill session {name or sid}") + '</div>')
+    wake = ""
+    if write and status == "stopped" and s.get("slept_at"):
+        wake = post_btn("\u25b6 Wake", f"/api/fleet/sessions/{sid}/wake", "x", "1", cls="btn mini",
+                        title="Start this sleeping session again: same workspace, node access renewed, your limits apply",
+                        aria=f"Wake session {name or sid}")
     opens = ""
     if live and not write:
         opens = f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/peek" target=_blank rel=noopener>peek &#x2197;</a>'
@@ -192,13 +198,15 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     if live and fleet.can(me0, "kill", s, cfg0):
         items.append(mi_post("Kill (revoke key, close egress)", f"/api/fleet/sessions/{sid}/kill", "confirm", "1", arm="Kill session?", danger=True,
                              show="live"))
+    if wake:
+        items.append(mi_post("Wake (start again)", f"/api/fleet/sessions/{sid}/wake", "x", "1"))
     if not busy and write:
         items.append(mi_post("Stop & remove" if live else "Remove", rm, "ssel", sid, arm="Stop & remove?" if live else "", danger=True, key="Del",
                              extra="data-rm"))
     return (f'<tr data-kind={kind} data-key="{e(sid)}" data-sid="{e(sid)}" data-life="{e(status)}" data-live=0 data-dead={1 if dead else 0} data-state="{e(fr.state)}" '
             f'data-nodes="{e(",".join(s.get("nodes", [])))}" data-targets="{e(",".join(s.get("nodes", [])) or s.get("environment", ""))}" data-rmform=act data-rmaction="{e(rm)}">'
             f'<td>{tick}'
-            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}{kill}<td data-f=owner>{owner}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
+            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}{wake}{kill}<td data-f=owner>{owner}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
             f'<td>{kebab(name or sid) + menu(name or sid, items) if items else ""}</tr>')
 
 
@@ -224,7 +232,7 @@ def nav_html(active: str) -> str:
         waiting = 0
     wait = f'<span class="badge wait" title="waiting for your approval">{waiting} waiting</span>' if waiting else ""
     try:   # the Needs-you inbox: approvals, proposal items and finished-unseen sessions of every session
-        need = inbox.count(cfg, user)
+        need = inbox.count(cfg, user, cached=True)
     except Exception:
         need = 0
     needs = f'<span id=inbox-badge class="badge wait" title="items waiting for you">{need}</span>' if need else ""
@@ -232,6 +240,7 @@ def nav_html(active: str) -> str:
             f'<a class="tab ec2{" on" if active == "ec2" else ""}" href="/?tab=ec2">EC2 {badge(n_ec2)}</a>'
             f'<a class="tab prod{" on" if active == "prod" else ""}" href="/prod{"#waiting" if waiting else ""}">PROD {badge(n_prod)}{wait}</a>'
             f'<a class="tab{" on" if active == "inbox" else ""}" href="/inbox">Inbox {needs}</a>'
+            f'<a class="tab{" on" if active == "nodes" else ""}" href="/nodes">Nodes</a>'
             + (f'<a class="tab{" on" if active == "spawn" else ""}" href="/spawn">Spawn</a>' if fleet.can_start(user, cfg) else "") +
             f'<a class="tab{" on" if active == "settings" else ""}" href="/settings">Settings</a>'
             f'<small>{"Mode 2: gateway" if active == "prod" else "Mode 1: sandbox" if active == "ec2" else ""}</small></nav>')
@@ -335,15 +344,16 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         return Response(status_code=204)        # no icon, and no 404 in the browser console
 
     @app.get("/", response_class=HTMLResponse)
-    def index(request: Request, error: str = "", tab: str = "", info: str = "", who: str = "", group: str = ""):
+    def index(request: Request, error: str = "", tab: str = "", info: str = "", who: str = "", group: str = "", state: str = ""):
         if tab != "ec2" and request.cookies.get("airlock_tab") == "prod":
-            q = "&".join(x for x in (f"error={quote(error)}" if error else "", f"who={quote(who)}" if who else "", f"group={quote(group)}" if group else "") if x)
+            q = "&".join(x for x in (f"error={quote(error)}" if error else "", f"who={quote(who)}" if who else "", f"group={quote(group)}" if group else "",
+                                     f"state={quote(state)}" if state else "") if x)
             return RedirectResponse("/prod" + (f"?{q}" if q else ""), status_code=303)
-        resp = HTMLResponse(ec2_page(error, info, norm_who(who), norm_group(group)))
+        resp = HTMLResponse(ec2_page(error, info, norm_who(who), norm_group(group), norm_state(state)))
         resp.set_cookie("airlock_tab", "ec2", samesite="strict")
         return resp
 
-    def ec2_page(error: str = "", info: str = "", who: str = "all", group: str = "") -> str:
+    def ec2_page(error: str = "", info: str = "", who: str = "all", group: str = "", state: str = "") -> str:
         cfg = load_config(config_path)
         me = fleet.acting()
         all_sessions = fleet.visible(cfg, me, session.list_sessions())     # GOV-1: what the user may not see is absent
@@ -394,8 +404,10 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         if not rows:
             rows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No nodes yet. Add one, or import your AWS instances.</tr>'
         srows = ""
-        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="sandbox")}
-        for head, s in arrange(sandbox, who, group, me):
+        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="sandbox", cached=True)}
+        strip = strip_html("/?tab=ec2", who, group, state,
+                           fleet.strip(cfg, me, [r for r in frs.values() if who != "mine" or r.owner == me]))
+        for head, s in arrange([s for s in sandbox if matches_state(frs.get(s["id"]), state)], who, group, me):
             if head is not None:
                 srows += header_row(head)
             metrics = ('<div class="meta row"><span>cpu <b data-f=cpu>-</b></span><span>mem <b data-f=mem>-</b></span>'
@@ -403,7 +415,8 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
             srows += session_row(s, kind="sess", form="sbulk", rm="/sessions/bulk-remove", stop="/sessions/bulk-stop", metrics=metrics,
                                  where=", ".join(s["nodes"]), fr=frs.get(s["id"]))
         if not srows:
-            srows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No AI sessions. Tick a node that is up and click Start session.</tr>'
+            srows = ('<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">'
+                     + ("No AI sessions. Tick a node that is up and click Start session." if not state else "No AI sessions in this state.") + '</tr>')
         if not adm:
             aws_link = ""
         elif not awsimport.available():
@@ -427,7 +440,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         page = PAGE.format(nodes=rows, sessions=srows, error=e(error), info=e(info), aws_link=aws_link, nav=nav_html("ec2"), base_css=BASE_CSS,
                            kit_css=KIT_CSS, kit=kit_tail(), node_hint=f"{len(cfg.nodes)} node{'s' if len(cfg.nodes) != 1 else ''}",
                            sess_hint=f"{n_run} running", prune=prune_button("/sessions/prune", sum(1 for s in sandbox if session_dead(s))),
-                           node_bar=node_bar, sess_bar=sess_bar).replace("<div class=tablewrap><table id=sess", filter_bar("/?tab=ec2", who, group)
+                           node_bar=node_bar, sess_bar=sess_bar).replace("<div class=tablewrap><table id=sess", strip + filter_bar("/?tab=ec2", who, group, state)
                                                                                            + "<div class=tablewrap><table id=sess", 1)
         if not adm:                                                        # GOV-1: only admins add nodes
             page = re.sub(r"<button type=button class=btn data-show-form=addnode.*?</button>", "", page, count=1, flags=re.S)
@@ -755,16 +768,16 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
         return back(go)
 
     @app.post("/nodes/aws/{action}")
-    def nodes_aws(action: str, sel: list[str] = Form([])):
+    def nodes_aws(action: str, sel: list[str] = Form([]), back: str = ""):
         """Start, stop or reboot the EC2 instances of the checked nodes ("Selected nodes" drop list)."""
         guard.admin()
         try:
             cfg = load_config(config_path)
             lines = awsimport.control(cfg, [cfg.node(n) for n in sel], action)
         except (ConfigError, RuntimeError) as ex:   # includes AwsAuthError: its message says how to log in again
-            return RedirectResponse("/?tab=ec2&error=" + quote(str(ex)), status_code=303)
+            return RedirectResponse(("/nodes?" if back == "nodes" else "/?tab=ec2&") + "error=" + quote(str(ex)), status_code=303)
         bad = any(("failed" in ln or "skipped" in ln) for ln in lines)
-        return RedirectResponse(f"/?tab=ec2&{'error' if bad else 'info'}=" + quote("; ".join(lines)), status_code=303)
+        return RedirectResponse(("/nodes?" if back == "nodes" else "/?tab=ec2&") + f"{'error' if bad else 'info'}=" + quote("; ".join(lines)), status_code=303)
 
     @app.get("/api/nodes/stats")
     def api_nodes_stats():
@@ -993,4 +1006,6 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     make_inbox(app, config_path, nav_html, BASE_CSS, guard)
     make_peek(app, config_path, nav_html, BASE_CSS, guard)
     make_spawn(app, config_path, nav_html, BASE_CSS, start_async, guard)
+    from .ui_nodes import make_nodes
+    make_nodes(app, config_path, nav_html, BASE_CSS, guard)
     return app

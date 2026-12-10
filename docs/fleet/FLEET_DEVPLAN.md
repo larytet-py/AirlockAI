@@ -129,6 +129,8 @@ Work:
 Acceptance: a session never gets a server outside its template; a disconnected server disappears from `.mcp.json` and from the egress allowlist; token values never appear in state files, audit, API output or peek (planted-secret test); one user's token store is not read for another user's session (MCP-7); config validation refuses unknown tools and missing hosts.
 Size: large.
 
+Follow-up from F6: Wake restarts a slept session without the `mirrors` egress profile because the session record does not store `egress` (the safe direction: narrower); record the profile in `fleet_fields` when a template sets it and pass it on wake. The Wake of a session whose node was removed from the config fails with the start error and stays asleep.
+
 ### F8. Changes, collisions and gate (CHG-1, 2, 3)
 
 Goal: see what an agent changed, avoid two agents editing the same file, and know if it is fit to merge.
