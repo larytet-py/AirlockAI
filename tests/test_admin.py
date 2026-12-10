@@ -193,7 +193,7 @@ def test_ui_group_delete_and_stats_endpoint(cfgfile, tmp_path, monkeypatch):
     from starlette.testclient import TestClient
 
     import airlock.ui as ui
-    monkeypatch.setattr(session, "session_stats", lambda: {"aaaaaa11": {"running": False, "cpu": "-", "mem": "-", "workspace": "1 KB"}})
+    monkeypatch.setattr(session, "session_stats", lambda **kw: {"bbbbbb22": {"running": True, "egress_up": True, "cpu": "1%", "mem": "9MB", "workspace": "-"}, "aaaaaa11": {"running": False, "cpu": "-", "mem": "-", "workspace": "1 KB"}})
     stopped = []
 
     def fake_stop(cfg, sid):

@@ -808,7 +808,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     def sessions_stats():
         cfg, me = load_config(config_path), fleet.acting()
         ok = {s["id"] for s in fleet.visible(cfg, me, session.list_sessions())}
-        return {k: v for k, v in session.session_stats().items() if k in ok}
+        return {k: v for k, v in session.session_stats(max_age=4.0).items() if k in ok}
 
     @app.get("/api/fleet")
     def api_fleet(detached: int = 1, who: str = "all", group: str = ""):

@@ -435,6 +435,7 @@ def invalidate() -> None:
     """Drop every cached `collect` result. Called by every state-changing action (start, stop, kill, wake, decide, send, seen, group)."""
     with _cache_lock:
         _cache.clear()
+    session.invalidate_stats()
 
 
 def _cache_key(cfg, user: str, detached: bool, mode: str | None) -> tuple:
@@ -458,18 +459,21 @@ def collect(cfg: Config | None = None, user: str | None = None, *, detached: boo
             hit = _cache.get(key)
         if hit and time.time() - hit[0] < CACHE_TTL:
             return [replace(r) for r in hit[1]]
-    rows = _collect(cfg, user, detached=detached, mode=mode)
+    rows = _collect(cfg, user, detached=detached, mode=mode, cached=cached)
     if key is not None:
         with _cache_lock:
             _cache[key] = (time.time(), [replace(r) for r in rows])
     return rows
 
 
-def _collect(cfg: Config | None, user: str, *, detached: bool, mode: str | None) -> list[SessionRow]:
+STATS_MAX_AGE = 5.0             # pages and the nav badge reuse a docker stats sample this old (refreshed in the background)
+
+
+def _collect(cfg: Config | None, user: str, *, detached: bool, mode: str | None, cached: bool = False) -> list[SessionRow]:
     now = time.time()
     stuck = stuck_after_s(cfg)
     try:
-        stats: dict | None = session.session_stats(sizes=False)
+        stats: dict | None = session.session_stats(sizes=False, max_age=STATS_MAX_AGE if cached else None)
     except Exception:                         # noqa: BLE001 - docker missing or broken: container facts are unknown, not "gone"
         stats = None
     rows = []

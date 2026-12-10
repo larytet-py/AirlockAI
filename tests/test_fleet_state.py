@@ -324,3 +324,34 @@ def test_group_appears_in_the_api_and_the_summary_counts_per_state(env):
     assert session.load_state("aaaaaa11").get("group") is None
     with pytest.raises(C.ConfigError):
         fleet.set_group("aaaaaa11", "<b>x</b>")
+
+
+@pytest.mark.req("NFR-6")
+def test_pages_reuse_a_docker_stats_sample_and_refresh_it_in_the_background(env):
+    """`docker stats --no-stream` samples for about a second: a cached call (pages, nav badge, poll) must not wait for it."""
+    fake_session(env.tmp, "aaaaaa11", "sandbox")
+    fd = env.docker(up=["aaaaaa11"], cpu="7.0%")
+    s1 = session.session_stats(sizes=False, max_age=5)
+    s2 = session.session_stats(sizes=False, max_age=5)
+    assert s1 == s2 and fd.count("inspect") == 1 and fd.count("stats") == 1       # second call: no docker at all
+    assert session.session_stats(sizes=False) and fd.count("stats") == 2           # the default stays uncached (call-count tests)
+    # an old sample for the same containers is returned at once, then refreshed in the background
+    with session._view_lock:
+        k, (t, up, st) = next(iter(session._view_cache.items()))
+        session._view_cache[k] = (t - 60, up, st)
+    before = fd.count("stats")
+    assert session.session_stats(sizes=False, max_age=5) == s1
+    for _ in range(100):
+        if fd.count("stats") > before:
+            break
+        time.sleep(0.02)
+    assert fd.count("stats") == before + 1
+
+
+def test_a_changed_set_of_sessions_is_fetched_at_once_not_served_stale(env):
+    fake_session(env.tmp, "aaaaaa11", "sandbox")
+    fd = env.docker(up=["aaaaaa11", "bbbbbb22"])
+    assert session.session_stats(sizes=False, max_age=5)["aaaaaa11"]["running"]
+    fake_session(env.tmp, "bbbbbb22", "sandbox")
+    assert session.session_stats(sizes=False, max_age=5)["bbbbbb22"]["running"]      # new session: fresh call, not the old sample
+    assert fd.count("inspect") == 2

@@ -11,6 +11,7 @@ import secrets
 import shlex
 import shutil
 import socket
+import threading
 import subprocess
 import time
 from pathlib import Path
@@ -678,18 +679,14 @@ def dir_size(path: str) -> int:
     return total
 
 
-def session_stats(sizes: bool = True) -> dict[str, dict]:
-    """Live view per session: are the containers actually up, CPU and memory of the agent, workspace disk use.
-
-    One `docker inspect` and one `docker stats` call for all sessions, so it stays cheap enough to poll."""
-    sessions = list_sessions()
-    live = [s for s in sessions if s["status"] in ("running", "starting", "needs_cleanup", "stopping")]
-    names = [n for s in live for n in (f"air-agent-{s['id']}", f"air-egress-{s['id']}")]
+def _docker_view(names: list[str], agents_of) -> tuple[set[str], dict[str, tuple[str, str]]]:
+    """Which of `names` are running, and CPU/memory of the running agents: one `docker inspect` and one `docker stats` call.
+    `docker stats --no-stream` samples for about a second per call, which is why pages must not wait for it (see `max_age`)."""
     up: set[str] = set()
     if names:
         p = docker("inspect", "--format", "{{.Name}} {{.State.Running}}", *names, check=False)
         up = {ln.split()[0].lstrip("/") for ln in p.stdout.splitlines() if ln.endswith(" true")}
-    agents = [f"air-agent-{s['id']}" for s in live if f"air-agent-{s['id']}" in up]
+    agents = agents_of(up)
     stats: dict[str, tuple[str, str]] = {}
     if agents:
         p = docker("stats", "--no-stream", "--format", "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}", *agents, check=False)
@@ -697,6 +694,66 @@ def session_stats(sizes: bool = True) -> dict[str, dict]:
             name, _, rest = ln.partition("|")
             cpu, _, mem = rest.partition("|")
             stats[name] = (cpu, mem.split("/")[0].strip())
+    return up, stats
+
+
+_view_cache: dict = {}          # key (the container names asked about) -> (time, up, stats)
+_view_lock = threading.Lock()
+_view_refreshing: set = set()
+
+
+def invalidate_stats() -> None:
+    with _view_lock:
+        _view_cache.clear()
+
+
+def _cached_docker_view(names: list[str], agents_of, max_age: float):
+    """Stale-while-revalidate: a sample younger than `max_age` is reused; an older one for the SAME set of containers is returned at once
+    and refreshed in a background thread; a first call or a changed set (a session started or stopped) is fetched synchronously."""
+    key = tuple(names)
+    now = time.time()
+    with _view_lock:
+        hit = _view_cache.get(key)
+    if hit and now - hit[0] < max_age:
+        return hit[1], hit[2]
+
+    def fetch():
+        try:
+            up, stats = _docker_view(names, agents_of)
+            with _view_lock:
+                _view_cache[key] = (time.time(), up, stats)
+            return up, stats
+        finally:
+            with _view_lock:
+                _view_refreshing.discard(key)
+
+    if hit:
+        with _view_lock:
+            start = key not in _view_refreshing
+            _view_refreshing.add(key)
+        if start:
+            threading.Thread(target=lambda: _quiet(fetch), daemon=True, name="airlock-stats").start()
+        return hit[1], hit[2]
+    return fetch()
+
+
+def _quiet(fn) -> None:
+    try:
+        fn()
+    except Exception:                       # noqa: BLE001 - a failed background refresh keeps the previous sample
+        pass
+
+
+def session_stats(sizes: bool = True, max_age: float | None = None) -> dict[str, dict]:
+    """Live view per session: are the containers actually up, CPU and memory of the agent, workspace disk use.
+
+    One `docker inspect` and one `docker stats` call for all sessions. With `max_age` (seconds; pages and polls) the docker part is
+    cached and refreshed in the background so a request never waits a second for the stats sample; without it every call asks docker."""
+    sessions = list_sessions()
+    live = [s for s in sessions if s["status"] in ("running", "starting", "needs_cleanup", "stopping")]
+    names = [n for s in live for n in (f"air-agent-{s['id']}", f"air-egress-{s['id']}")]
+    agents_of = lambda up: [f"air-agent-{s['id']}" for s in live if f"air-agent-{s['id']}" in up]      # noqa: E731
+    up, stats = _cached_docker_view(names, agents_of, max_age) if max_age else _docker_view(names, agents_of)
     out = {}
     for s in sessions:
         sid = s["id"]

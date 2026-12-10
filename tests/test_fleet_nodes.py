@@ -272,7 +272,8 @@ def test_the_strip_says_no_limit_when_no_slots_are_configured(env):
 # ---------------------------------------------------------------------------------------------------- the 2 s cache (NFR-6)
 
 @pytest.mark.req("NFR-6")
-def test_cached_collect_asks_docker_once_within_two_seconds_and_the_default_stays_uncached(env):
+def test_cached_collect_asks_docker_once_within_two_seconds_and_the_default_stays_uncached(env, monkeypatch):
+    monkeypatch.setattr(fleet, "STATS_MAX_AGE", None)       # this test is about the 2 s collect cache; the docker stats cache has its own test
     env.sess(A, status="running")
     fd = env.docker({("inspect",): f"/air-agent-{A} true\n", ("stats",): ""})
     with FakeClock() as clk:

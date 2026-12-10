@@ -11,6 +11,8 @@ def fresh_fleet_cache():
     fleet.invalidate()
     yield
     fleet.invalidate()
+    from airlock import session
+    session.invalidate_stats()
 
 
 @pytest.fixture(autouse=True)
