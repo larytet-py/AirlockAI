@@ -209,6 +209,7 @@ The model is an existing internal MCP gateway with browser sign-in: the user sig
 | NFR-8 Compatibility | Existing sessions, config files and CLI keep working. New config keys are optional. |
 | NFR-9 Accessibility | Every action reachable by keyboard; state is never shown by color alone. |
 | NFR-10 Privacy | Session visibility defaults to private to the owner on a shared host. A viewer never sees another user's secrets or MCP tokens. |
+| NFR-12 UI quality | Every page of the console is exercised in a real browser (Playwright, Chromium): no console errors, no failed requests, no horizontal overflow at 1280 px and 390 px, key interactions work, and a screenshot per page is kept for a person to review. |
 | NFR-11 Testability | Every requirement of phase 1 has an automated test that needs no docker, no network and no real AWS (fakes), plus a small set of docker integration tests marked `integration`. |
 
 ## 7. Data model additions

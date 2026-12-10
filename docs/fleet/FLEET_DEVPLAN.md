@@ -16,6 +16,8 @@ One step at a time, in order. Each step is done by one agent working on its own 
    and pushes `main`.
 5. The branch is deleted. The next step starts from the new `main`.
 
+Browser tests (NFR-12): from F10 on, every step that adds or changes a page also adds a case to `tests/ui/` (Playwright, marked `ui`). F10 adds the suite and backfills F1 to F4 and the existing pages. Playwright and Chromium are a dev dependency only (dependency group `dev`), never a runtime one.
+
 Definition of done for every step: acceptance criteria met; the step's tests in the test plan exist and pass; the whole suite passes;
 no new dependency without a line in the commit message; NFR-1 (UI hardening tests) still pass; docs updated where behaviour changed
 (README section "Fleet", the SPEC section that the step touches, the config example); the SRS traceability still true.
@@ -89,6 +91,8 @@ Work:
 Acceptance: a table-driven permission test (role x action x ownership x visibility); a user at quota cannot start; a viewer cannot send or stop; a session of user A is absent from user B's `/api/fleet` when private; existing single-user setups behave exactly as before (default config).
 Size: large.
 
+Follow-ups from F4: the node, environment and source-folder edit endpoints and the Settings page are not role-checked (only session endpoints and the quota edit are); extend `can` with an `admin` action for them in F5, since spawn touches the same pages. Spend per user (NOD-4) is n/a until a cost source exists (phase 2, OBS-2).
+
 ### F5. Templates, spawn, groups, idle TTL, kill (LIF-1, 2, 4, 5, FLT-11, API-2 part)
 
 Goal: one-click, bounded starts and a real stop button.
@@ -139,9 +143,16 @@ Work: `replay(sid)` reads the session's audit chain, classifies events (tool, eg
 Acceptance: fixture audit files classify correctly; a tampered file shows "chain broken"; denied egress is visible without color; large files are paged.
 Size: medium.
 
+### F10. Browser tests (NFR-12)
+
+Work: `tests/ui/` with a session-scoped fixture that starts the real app (uvicorn) on a free loopback port with a temporary `~/.airlock` (fake session records, audit files, hook state files, a fake `docker` on PATH that returns canned output) and the UI token cookie; Playwright (sync API, Chromium) added to dependency group `dev`; pytest marker `ui`, deselected by default and run with `uv run pytest -m ui`. A helper `visit(page, path, width)` that fails the test on any console error, page error or failed request, and on horizontal overflow (`scrollWidth > innerWidth`), and saves a screenshot to `tests/ui/shots/<name>-<width>.png` (git-ignored).
+Cases: every page (`/`, `/prod`, `/inbox`, `/sessions/<id>/peek`, `/settings`, `/audit/<id>`) at 1280 and 390 px; state chips carry text; inbox approve, two-click Reject (first click arms, second posts), Mark seen; peek refresh updates text, send box posts, injected markup stays text; bulk bar select and broadcast, Enter in the broadcast field does not stop sessions; keys j k x Enter b n ? work and are ignored while an input has focus; rename in place; viewer role sees no write buttons and a hidden session is a 404 page; quota edit on Settings.
+Acceptance: `uv run pytest -m ui` passes on a dev host; default `uv run pytest -q` is unchanged and still passes; screenshots exist for every page and width.
+Size: medium.
+
 ## 3. Order and dependencies
 
-F0 -> F1 -> F2 -> F3 -> F4 -> F5 -> F6 -> F7 -> F8 -> F9. F4 sits before F5 and F7 because spawn, kill and MCP all need the acting user and
+F0 -> F1 -> F2 -> F3 -> F4 -> F10 -> F5 -> F6 -> F7 -> F8 -> F9. F4 sits before F5 and F7 because spawn, kill and MCP all need the acting user and
 the permission checks. F6 and F9 are independent of each other and could swap.
 
 ## 4. Phase 2 (specified, not scheduled)

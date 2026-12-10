@@ -11,7 +11,8 @@ Status: draft 1, 2026-12-10. Verifies the phase 1 requirements of the [SRS](FLEE
   3. API and UI: FastAPI `TestClient` through the existing `client` fixture, asserting JSON and rendered HTML (escaping, chips, badge counts, two-click buttons).
   4. Security: extends `tests/test_ui_hardening.py` style checks to every new endpoint (token, Origin, role, escaping, redaction).
   5. Integration (marked `integration`, optional, needs docker): tmux in a real agent image, peek and send round trip, kill leaves nothing behind.
-  6. Manual acceptance on the shared host (section 6).
+  6. Browser (marked `ui`, needs Playwright and Chromium, NFR-12): the real app on a loopback port with fakes; checks console errors, failed requests, overflow at 1280 and 390 px, key interactions and screenshots (section 3, F10).
+  7. Manual acceptance on the shared host (section 6).
 - **Baseline.** Before F0 the suite has 306 tests, 305 pass, 1 fails (`test_source_changes_are_audited`). F0 makes it 0 failures. Each step's exit criterion includes: all earlier tests still pass, count of tests only grows.
 - **Where.** New files `tests/test_fleet_*.py`, one per area. Shared helpers in `tests/fleet_helpers.py` (fake sessions, fake docker, fake clock, planted-secret constant).
 
@@ -161,6 +162,18 @@ IDs: `T-<step>-<n>`. "Req" links to the SRS. All are automated unless marked (I)
 | T-F9-5 | Replay respects visibility (F4): another user's private session is 404. | GOV-1 |
 | T-F9-6 | The page uses no external script or style. | NFR-1 |
 
+### F10. Browser tests
+
+| ID | Case | Req |
+|---|---|---|
+| T-F10-1 | Every page loads at 1280 and 390 px with no console error, page error or failed request, and no horizontal overflow. | NFR-12 |
+| T-F10-2 | A screenshot per page and width is written; the run fails if one is missing. | NFR-12 |
+| T-F10-3 | Inbox: Approve posts and the row disappears; Reject needs a second click; Mark seen removes a done row; the nav badge updates. | INB-2, INB-3, INB-4 |
+| T-F10-4 | Peek: text refreshes after a change in the fake pane; markup in the pane stays text; send posts and the box clears; send is disabled when blocked. | INT-1, INT-2 |
+| T-F10-5 | Session tables: state chip text per state, bulk bar select and broadcast, Enter in the broadcast field never stops sessions. | FLT-1, INT-3 |
+| T-F10-6 | Keys j k x Enter b n ? work and are ignored while an input has focus. | NFR-9 |
+| T-F10-7 | Roles: a viewer sees no write buttons; a hidden session gives the same 404 page as a missing one; quota edit works for an operator and is absent for others. | GOV-1, GOV-2, NOD-4 |
+
 ## 4. Cross-cutting tests (run at every step)
 
 | ID | Case | Req |
@@ -177,7 +190,7 @@ IDs: `T-<step>-<n>`. "Req" links to the SRS. All are automated unless marked (I)
 ## 5. Exit criteria
 
 Per step: the step's table passes; the whole suite passes; test count increased by at least the number of cases in the step's table;
-T-X tests pass; the squash commit lists the requirement IDs covered. Per release (after F9): every phase 1 requirement of the SRS
+T-X tests pass; from F10 on `uv run pytest -m ui` passes; the squash commit lists the requirement IDs covered. Per release (after F9): every phase 1 requirement of the SRS
 has at least one passing test in section 3 (generated check: a script greps the SRS IDs against `tests/` docstrings or markers
 `@pytest.mark.req("FLT-3")`; any phase 1 ID without a marker fails the check), the manual script of section 6 is done once, and the integration tests pass on a host with docker.
 
