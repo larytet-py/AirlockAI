@@ -591,6 +591,54 @@ def cmd_send(a, cfg) -> int:
     return 0
 
 
+def cmd_changes(a, cfg) -> int:
+    """The files a session changed per repository, its collisions with other live sessions and its gate state (CHG-1, 2, 3); `--json` is
+    what GET /api/fleet/sessions/<id>/changes returns."""
+    from . import changes
+    sid = _session_id(a.session)
+    v = changes.view(sid, session.current_user(), cfg)
+    if a.json:
+        print(json.dumps(v, indent=2))
+        return 0
+    t = lambda x: re.sub(r"[\x00-\x1f\x7f]", "?", str(x))   # noqa: E731 - text from the agent never reaches the terminal as control codes
+    if not v["available"]:
+        print(t(v["reason"]) or "changes are not available for this session")
+        return 0
+    for r in v["repos"]:
+        if not r["files"] and not r["error"]:
+            continue
+        print(f"{t(r['path'])}" + (f"  ({t(r['origin'])})" if r["origin"] else ""))
+        for f in r["files"]:
+            cnt = "binary" if f["binary"] else "untracked" if f["status"] == "?" else f"+{f['added']} -{f['removed']}"
+            print(f"  {cnt:>14}  {t(f['path'])}" + (f"  (renamed from {t(f['old'])})" if f["old"] else ""))
+        if r["error"]:
+            print(f"  error: {t(r['error'])}")
+    tot = v["totals"]
+    print(f"{tot['files']} file(s) changed, +{tot['added']} -{tot['removed']}" + ("  PAUSED" if v["paused"] else ""))
+    for c in v["collisions"]:
+        print(f"COLLISION: {t(c['file'])} is also changed by {t(c['label'])}")
+    g = v["gate"]
+    if g["defined"]:
+        print("gate: " + "  ".join(f"{k}={g['results'][k]['status']}" for k in ("tests", "lint", "types")))
+    return 0
+
+
+def cmd_gate(a, cfg) -> int:
+    """Run the template's gate (tests, lint, types) inside the session's container (CHG-3). Exit 0 when every defined command passed."""
+    from . import changes
+    sid = _session_id(a.session)
+    out = changes.gate_run(cfg, sid, session.current_user())
+    if a.json:
+        print(json.dumps(out, indent=2))
+    else:
+        for k in ("tests", "lint", "types"):
+            r = out["results"][k]
+            print(f"{k:6} {r['status']}" + (f"  (exit {r['exit']}, {r['seconds']} s)" if r.get("exit") is not None else ""))
+            if r.get("tail") and r["status"] != "pass":
+                print("\n".join("    " + x for x in re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "?", r["tail"]).splitlines()[-15:]))
+    return 0 if all(out["results"][k]["status"] in ("pass", "not run") for k in out["results"]) else 1
+
+
 def cmd_inbox(a, cfg) -> int:
     """Everything waiting for you, oldest first (docs/fleet/FLEET_SRS.md INB-1); `--json` is what GET /api/fleet/inbox returns."""
     from . import inbox
@@ -735,6 +783,12 @@ def main(argv=None) -> None:
     pk.add_argument("session", help="session id or name")
     pk.add_argument("--lines", type=int, default=200, help="1 to 2000 (default 200)")
     pk.add_argument("--json", action="store_true")
+    chg = sub.add_parser("changes", help="files a session changed (+/- lines), collisions with other sessions, gate state")
+    chg.add_argument("session", help="session id or name")
+    chg.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet/sessions/<id>/changes")
+    gt = sub.add_parser("gate", help="run the template's gate commands (tests, lint, types) inside the session's container")
+    gt.add_argument("session", help="session id or name")
+    gt.add_argument("--json", action="store_true")
     sp = sub.add_parser("spawn", help="start 1 to 8 sessions from a template of the config")
     sp.add_argument("--template", required=True)
     sp.add_argument("--node", required=True, help="a node (sandbox session) or an environment (PROD gateway session)")
@@ -765,7 +819,7 @@ def main(argv=None) -> None:
                 "session": lambda: cmd_session(a, cfg), "auth": lambda: cmd_auth(a, cfg), "ops": lambda: cmd_ops(a, cfg), "sweep": lambda: cmd_sweep(a, cfg),
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
-                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "send": lambda: cmd_send(a, cfg), "spawn": lambda: cmd_spawn(a, cfg),
+                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "changes": lambda: cmd_changes(a, cfg), "gate": lambda: cmd_gate(a, cfg), "send": lambda: cmd_send(a, cfg), "spawn": lambda: cmd_spawn(a, cfg),
                 "kill": lambda: cmd_kill(a, cfg), "mcp": lambda: cmd_mcp(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)

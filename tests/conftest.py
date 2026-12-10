@@ -8,8 +8,11 @@ from airlock import audit, sources, sshaccess
 def fresh_fleet_cache():
     """The 2 s cache of fleet.collect (pages, nav badge) must never carry rows from one test into the next."""
     from airlock import fleet
+    fleet.bg_clear()
     fleet.invalidate()
     yield
+    fleet.bg_wait()                      # background refreshes (detached, changes) must not outlive their test's fakes
+    fleet.bg_clear()
     fleet.invalidate()
     from airlock import session
     session.invalidate_stats()

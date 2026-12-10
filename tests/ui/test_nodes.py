@@ -83,7 +83,7 @@ def test_the_summary_strip_counts_are_filter_links(app, page_for, width):
     text = strip.inner_text()
     for word in ("blocked", "working", "done", "idle", "stopped", "stuck", "overlapping", "slots", "spend today"):
         assert word in text
-    assert "n/a" in text                                                              # overlapping and spend are n/a until F8 and a cost source
+    assert re.search(r"overlapping\s+\d+", text) and "spend today n/a" in text.replace("\n", " ")   # overlapping is a real count (F8); spend is n/a until a cost source
     assert page.locator(f'tr[data-sid="{RUNNING}"]').count() == 1 and page.locator(f'tr[data-sid="{BLOCKED_SB}"]').count() == 1
     strip.get_by_role("link", name=re.compile(r"^blocked \d+$")).click()
     page.wait_for_url("**/?tab=ec2&state=blocked")

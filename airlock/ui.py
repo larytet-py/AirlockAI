@@ -112,7 +112,9 @@ def session_dead(s: dict) -> bool:
 
 
 FLAG_TITLES = {"stuck": "working, but no output or audit event for a long time (the process is alive)",
-               "detached": "agent container is up and no client is attached; it keeps running", "error": "its state could not be read"}
+               "detached": "agent container is up and no client is attached; it keeps running", "error": "its state could not be read",
+               "overlap": "changed a file that another live session on the same repository also changed (see the Changes tab)",
+               "paused": "a peer asked this session to pause after a file collision; nothing was stopped (resume it from the Inbox)"}
 
 
 def state_chip(fr, *, rm_attrs: str = "") -> str:
@@ -127,7 +129,13 @@ def state_chip(fr, *, rm_attrs: str = "") -> str:
 
 
 def flag_tags(fr) -> str:
-    return "".join(f'<span class="chip c-warn" title="{e(FLAG_TITLES.get(f, f))}"><span class=t>{e(f)}</span></span> ' for f in fr.flags)
+    def title(f: str) -> str:
+        if f == "overlap" and fr.overlaps:           # CHG-2: name the file and the peer (a hidden peer is "another session")
+            o = fr.overlaps[0]
+            more = f" (+{len(fr.overlaps) - 1} more)" if len(fr.overlaps) > 1 else ""
+            return f'{o["file"]} is also changed by {o["label"]}{more}'
+        return FLAG_TITLES.get(f, f)
+    return "".join(f'<span class="chip c-warn" title="{e(title(f))}"><span class=t>{e(f)}</span></span> ' for f in fr.flags)
 
 
 def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: str, where: str, extra: str = "", fr=None) -> str:
@@ -412,7 +420,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         if not rows:
             rows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No nodes yet. Add one, or import your AWS instances.</tr>'
         srows = ""
-        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="sandbox", cached=True)}
+        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="sandbox", cached=True, overlaps=True)}
         strip = strip_html("/?tab=ec2", who, group, state,
                            fleet.strip(cfg, me, [r for r in frs.values() if who != "mine" or r.owner == me]))
         for head, s in arrange([s for s in sandbox if matches_state(frs.get(s["id"]), state)], who, group, me):
@@ -811,11 +819,12 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
         return {k: v for k, v in session.session_stats(max_age=4.0).items() if k in ok}
 
     @app.get("/api/fleet")
-    def api_fleet(detached: int = 1, who: str = "all", group: str = ""):
+    def api_fleet(detached: int = 1, who: str = "all", group: str = "", overlaps: int = 1):
         """Every session with its state, owner, flags and the summary (docs/fleet/FLEET_SRS.md API-1). Same token and Origin rules as every route.
         `detached=0` skips the per-session tmux client count (one docker exec each) that sets the `detached` flag.
         Rows the acting user may not see are absent (GOV-1). `who=mine` keeps the user's own sessions; `group=owner` adds `by_owner`."""
-        return fleet.snapshot(load_config(config_path), detached=detached != 0, who=norm_who(who), group=norm_group(group))
+        return fleet.snapshot(load_config(config_path), detached=detached != 0, who=norm_who(who), group=norm_group(group),
+                               overlaps=overlaps != 0, nonblocking=True)
 
     @app.post("/sessions/{sid}/name")
     def session_name(sid: str, name: str = Form("")):

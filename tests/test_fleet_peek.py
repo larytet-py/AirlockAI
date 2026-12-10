@@ -179,8 +179,15 @@ def test_detached_is_set_for_zero_tmux_clients_and_cleared_with_one(env):
     assert fleet.collect(env.cfg, detached=True)[0].flags == []
     c = env.client()
     env.docker({**live, LC: ""})
-    assert c.get("/api/fleet").json()["rows"][0]["flags"] == ["detached"]
+    assert c.get("/api/fleet").json()["rows"][0]["flags"] == []              # the request never waits for tmux: the first answer has no sample
+    fleet.bg_wait()
+    fleet.invalidate()
+    assert c.get("/api/fleet").json()["rows"][0]["flags"] == ["detached"]    # the next one has it
     assert c.get("/api/fleet?detached=0").json()["rows"][0]["flags"] == []
+    fleet.invalidate()
+    c.get("/?tab=ec2")
+    fleet.bg_wait()
+    fleet.invalidate()
     assert "detached" in c.get("/?tab=ec2").text
 
 
@@ -269,8 +276,8 @@ def test_inbox_peek_and_review_links_point_to_the_peek_panel():
     from airlock.inbox import Item
     ap = ui_inbox.row_html(Item("approval:aaaaaa11:ab12", "approval", "aaaaaa11", "alice", "kubectl_apply", {}, "mutating", 0, 5, decisions=["session"]))
     dn = ui_inbox.row_html(Item("done:aaaaaa11", "done", "aaaaaa11", "alice", "", {}, "", 0, 5, text="finished"))
-    for h in (ap, dn):
-        assert 'href="/sessions/aaaaaa11/peek"' in h and "/audit/" not in h
+    assert 'href="/sessions/aaaaaa11/peek"' in ap and "/audit/" not in ap
+    assert 'href="/sessions/aaaaaa11/peek#changes"' in dn and "/audit/" not in dn      # F8: Review changes opens the Changes tab
 
 
 @pytest.mark.integration

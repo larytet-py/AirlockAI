@@ -4,6 +4,7 @@ Three kinds of item, each with a stable id that names its kind (ids never collid
   approval:<session>:<approval id>   a mutating call blocked in a gateway session (the file inbox/approvals/<id>.json)
   proposal:<proposal id>:<item id>   one item (route, query or enable) of an agent's access proposal, decided by `proposals.decide`
   done:<session>                     a session that finished and its owner has not seen it yet (`fleet.mark_seen`)
+  paused:<session>                   a session a peer asked to pause after a file collision (CHG-2); "resume" clears the flag
 
 `items()` returns them oldest first. `decide()` applies a human decision and writes `inbox.decide` to the audit with the acting user.
 Everything that came from a session (tool name, arguments, text) passes `redact()` here; the UI escapes it on output."""
@@ -21,7 +22,7 @@ from .config import Config, ConfigError, redact
 from .gateway import list_approvals
 from .patternstore import PatternStore
 
-KINDS = ("approval", "proposal", "done")
+KINDS = ("approval", "proposal", "done", "paused")
 RISKS = ("read", "mutating", "question")
 APPROVAL_DECISIONS = ("approved", "rejected", "session")
 PROPOSAL_DECISIONS = ("approved", "rejected")
@@ -30,7 +31,7 @@ AID_RE = re.compile(r"[0-9a-f]{12}")
 IID_RE = re.compile(r"[rqe][0-9]{1,3}")
 # the words a client may send, mapped to the canonical decision
 ALIASES = {"approve": "approved", "approved": "approved", "reject": "rejected", "rejected": "rejected",
-           "session": "session", "seen": "seen", "mark_seen": "seen"}
+           "session": "session", "seen": "seen", "mark_seen": "seen", "resume": "resume"}
 
 
 @dataclass
@@ -70,7 +71,7 @@ def parse_id(item_id: str) -> tuple[str, str, str]:
     kind = parts[0]
     ok = ((kind == "approval" and len(parts) == 3 and SID_RE.fullmatch(parts[1]) and AID_RE.fullmatch(parts[2]))
           or (kind == "proposal" and len(parts) == 3 and AID_RE.fullmatch(parts[1]) and IID_RE.fullmatch(parts[2]))
-          or (kind == "done" and len(parts) == 2 and SID_RE.fullmatch(parts[1])))
+          or (kind in ("done", "paused") and len(parts) == 2 and SID_RE.fullmatch(parts[1])))
     if not ok:
         raise ConfigError("unknown inbox item")
     return kind, parts[1], parts[2] if len(parts) == 3 else ""
@@ -164,12 +165,36 @@ def _done(cfg: Config | None, user: str | None, now: float, cached: bool = False
     return out
 
 
+def paused_id(sid: str) -> str:
+    return f"paused:{sid}"
+
+
+def _paused(cfg: Config | None, user: str, now: float, cached: bool = False) -> list[Item]:
+    """CHG-2: sessions of `user` that a peer asked to pause. Shown to the owner (and only when they may act on it)."""
+    out = []
+    for r in fleet.collect(cfg, user, cached=cached):
+        if not r.paused or r.owner != user:
+            continue
+        try:
+            st = session.load_state(r.id)
+        except (ConfigError, ValueError, OSError):
+            continue
+        if not fleet.can(user, "send", st, cfg):
+            continue
+        ts = st.get("paused_at") if isinstance(st.get("paused_at"), (int, float)) else now
+        by = redact(str(st.get("paused_by") or "someone"))
+        why = redact(str(st.get("paused_reason") or "a collision with another session"))
+        out.append(Item(id=paused_id(r.id), kind="paused", session=r.id, owner=r.owner, tool="", args={}, risk="", ts=ts,
+                        age=max(0.0, now - ts), node=", ".join(r.nodes), text=f"paused by {by}: {why}", decisions=["resume"]))
+    return out
+
+
 def items(cfg: Config | None = None, user: str | None = None, *, store: PatternStore | None = None, cached: bool = False) -> list[Item]:
     """Everything waiting for a human, oldest first. A source that fails (a damaged store) is skipped, never the whole list."""
     now = time.time()
     user = user or fleet.acting()
     out: list[Item] = []
-    for part in (lambda: _approvals(now, cfg, user), lambda: _proposals(now, store, cfg, user), lambda: _done(cfg, user, now, cached)):
+    for part in (lambda: _approvals(now, cfg, user), lambda: _proposals(now, store, cfg, user), lambda: _done(cfg, user, now, cached), lambda: _paused(cfg, user, now, cached)):
         try:
             out += part()
         except Exception:      # noqa: BLE001 - one broken source must not hide the others
@@ -207,7 +232,7 @@ def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None,
     kind, a, b = parse_id(item_id)
     tool = ""
     if kind != "proposal":           # GOV-1: the role is checked before anything else is said about the item
-        want = "decide" if kind == "approval" else "see"
+        want = "decide" if kind == "approval" else "send" if kind == "paused" else "see"
         try:
             fleet.require(cfg, user, want, a)
         except fleet.AccessError as ex:
@@ -247,6 +272,13 @@ def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None,
         tool = f"{row['kind']}: {b}"
         PR.decide(st, cfg, a, approve=[b] if dec == "approved" else [], reject=[b] if dec == "rejected" else [], note=note, by=user)
         audit_sid = rec["proposal"].session or "approvals"
+    elif kind == "paused":
+        if dec != "resume":
+            raise ConfigError("a paused session is resumed")
+        if not any(i.id == item_id for i in _paused(cfg, user, time.time())):
+            raise ConfigError("unknown inbox item or already resumed")
+        fleet.set_paused(a, False, user)
+        audit_sid = a
     else:
         if dec != "seen":
             raise ConfigError("a finished session is marked seen")

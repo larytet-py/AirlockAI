@@ -151,7 +151,7 @@ def check_fleet(v: dict) -> dict:
         raise ValueError("fleet.user_header must be an HTTP header name (letters, digits, dash)")
     return v
 
-TEMPLATE_KEYS = {"harness", "image", "egress", "mounts", "budget_usd", "idle_sleep_s", "remove_after_s", "mcp", "setup", "secrets", "description"}
+TEMPLATE_KEYS = {"harness", "image", "egress", "mounts", "budget_usd", "idle_sleep_s", "remove_after_s", "mcp", "setup", "secrets", "description", "gate"}
 TEMPLATE_REQUIRED = ("harness", "image", "egress")
 EGRESS_PROFILES = ("model", "mirrors")          # narrowest first: model API only, then plus the package mirrors
 IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@\-]{0,200}$")
@@ -164,6 +164,30 @@ def _id_list(v, what: str) -> list[str]:
     if len(set(v)) != len(v):
         raise ValueError(f"{what} lists a name twice")
     return v
+
+
+GATE_KEYS = ("tests", "lint", "types")
+GATE_CMD_MAX = 1000
+GATE_TIMEOUT_DEFAULT, GATE_TIMEOUT_MAX = 300, 3600
+
+
+def check_gate(g, w: str) -> dict:
+    """`templates.<name>.gate` (docs/fleet/FLEET_SRS.md CHG-3): `{tests: cmd, lint: cmd, types: cmd, timeout_s: n}`, every key optional but
+    at least one command. A command is text for `sh -c` INSIDE the session container (never on the host); `timeout_s` bounds each command."""
+    if not isinstance(g, dict) or not g:
+        raise ValueError(f"{w}.gate must be a mapping with at least one of {', '.join(GATE_KEYS)}")
+    bad = set(g) - set(GATE_KEYS) - {"timeout_s"}
+    if bad:
+        raise ValueError(f"{w}.gate: unknown key(s) {', '.join(sorted(map(str, bad)))}; use {', '.join(GATE_KEYS)} and timeout_s")
+    if not any(k in g for k in GATE_KEYS):
+        raise ValueError(f"{w}.gate needs at least one of {', '.join(GATE_KEYS)}")
+    for k in GATE_KEYS:
+        if k in g and (not isinstance(g[k], str) or not g[k].strip() or len(g[k]) > GATE_CMD_MAX or "\x00" in g[k]):
+            raise ValueError(f"{w}.gate.{k} must be a command of 1 to {GATE_CMD_MAX} characters")
+    t = g.get("timeout_s")
+    if "timeout_s" in g and (isinstance(t, bool) or not isinstance(t, int) or not 1 <= t <= GATE_TIMEOUT_MAX):
+        raise ValueError(f"{w}.gate.timeout_s must be a whole number of seconds from 1 to {GATE_TIMEOUT_MAX}")
+    return g
 
 
 def check_templates(v: dict) -> dict:
@@ -198,6 +222,8 @@ def check_templates(v: dict) -> dict:
         for k in ("idle_sleep_s", "remove_after_s"):
             if k in t:
                 _count(t[k], f"{w}.{k}")
+        if "gate" in t:
+            check_gate(t["gate"], w)
         if "setup" in t and (not isinstance(t["setup"], str) or len(t["setup"]) > 4000):
             raise ValueError(f"{w}.setup must be a script of at most 4000 characters (validated, not run in phase 1)")
         if "description" in t and (not isinstance(t["description"], str) or len(t["description"]) > 300):

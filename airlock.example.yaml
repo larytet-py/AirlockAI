@@ -65,6 +65,11 @@ nodes:
 #     mcp: [docs]                     # ids of mcp_servers: below; a spawn may narrow the list, never extend it
 #     secrets: []                     # secret names: validated, not used yet
 #     setup: ""                       # setup script: validated, not run in phase 1
+#     gate:                           # quality gate: "Run gate" on a session's Changes tab (or `airlock gate SESSION`) runs each command
+#       tests: "pytest -q"            # as `sh -c <command>` INSIDE the session container (never on the host), in the first changed
+#       lint: "ruff check ."          # repository (else /workspace). Result per command: pass, fail, timeout or not run.
+#       types: "mypy ."               # Any of the three may be left out. The output is redacted and kept as a short tail.
+#       timeout_s: 300                # per command, 1 to 3600 (default 300)
 
 # MCP registry (optional): the servers a template may give its sessions, see README "MCP servers". Never a token value here:
 # `token_env` is the NAME of a variable that `airlock mcp token set docs` may read; the token itself lives in your own 0600 store.

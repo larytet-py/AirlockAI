@@ -15,6 +15,7 @@ from . import peek as P
 from . import session
 from . import fleet
 from .config import ConfigError, load_config, redact
+from .ui_changes import CSS as CHG_CSS, PANEL as CHG_PANEL, SCRIPT as CHG_SCRIPT, make_changes
 from .ui_kit import ARM_JS, KIT_CSS
 
 e = html.escape
@@ -24,14 +25,17 @@ PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=
 .peek{display:flex;flex-direction:column;height:calc(100vh - 2rem)}.peek pre{flex:1;min-height:8rem;margin:.4rem 0;padding:.6rem;overflow:auto;
 background:#000;color:#ddd;border-radius:8px;font:12.5px/1.35 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .peek .bar{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}.peek .send{display:flex;gap:.4rem}.peek .send input{flex:1;min-width:10rem}
-#msg{min-height:1.2rem;font-size:.85rem}.err{color:var(--bad)}.okmsg{color:var(--ok)}</style>
+#msg{min-height:1.2rem;font-size:.85rem}.err{color:var(--bad)}.okmsg{color:var(--ok)}
+#termpane{flex:1;min-height:8rem;display:flex;flex-direction:column}#termpane[hidden],#chgpane[hidden]{display:none}@CHGCSS@</style>
 @NAV@<main class=peek><div class=bar><h1 style="font-size:1.05rem;margin:0">Peek <code>@SID@</code></h1>
 <span class=hint id=stamp>loading&hellip;</span><label class=hint>lines <input id=lines type=number min=1 max=@MAX@ value=@DEF@ style="width:5rem"></label>
 <label class=hint><input type=checkbox id=live checked> refresh every 2 s</label>
 <a class=btn href="/sessions/@SID@/term?cmd=claude" target=_blank rel=noopener style="text-decoration:none">Open claude &#x2197;</a>
 <a class=btn href="/audit/@SID@" style="text-decoration:none">Audit</a>@KILL@</div>
-<pre id=out aria-label="Terminal output" aria-live=off tabindex=0></pre>
-@SENDFORM@<div id=msg role=status></div>
+<div class=tabs role=tablist aria-label="Session views"><button class=btn id=tab-term role=tab aria-selected=true type=button>Terminal</button>
+<button class=btn id=tab-chg role=tab aria-selected=false type=button>Changes <span id=chgn></span></button></div>
+<div id=termpane><pre id=out aria-label="Terminal output" aria-live=off tabindex=0></pre>
+@SENDFORM@</div>@CHGPANEL@<div id=msg role=status></div>
 <script>
 const SID=@SIDJS@,out=document.getElementById('out'),msg=document.getElementById('msg'),stamp=document.getElementById('stamp');
 const say=(t,bad)=>{msg.textContent=t;msg.className=bad?'err':'okmsg'};
@@ -52,7 +56,7 @@ const sendf=document.getElementById('sendf');if(sendf)sendf.addEventListener('su
     const j=await r.json();if(r.ok){t.value='';say('sent',false);refresh()}else say(j.error||('error '+r.status),true)}
   catch(x){say('send failed',true)}finally{b.disabled=blocked;t.focus()}});
 setInterval(()=>{if(document.getElementById('live').checked)refresh()},2000);refresh();const tx=document.getElementById('text');if(tx)tx.focus();
-@ARMJS@</script></main>"""
+@ARMJS@@CHGSCRIPT@</script></main>"""
 
 SEND_FORM = """<form class=send id=sendf autocomplete=off><input id=text name=text maxlength=@TMAX@ placeholder="Send to the agent, Enter sends" aria-label="Text to send">
 <button class="btn primary" id=sendb>Send</button></form>"""
@@ -117,6 +121,8 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str, guard=None) ->
             key = "error" if not out["sent"] else "info"
         return RedirectResponse(f"{back}{sep}{key}=" + quote(msg[:600]), status_code=303)
 
+    make_changes(app, config_path, guard)
+
     @app.get("/sessions/{sid}/peek", response_class=HTMLResponse)
     def peek_page(sid: str):
         if not P.SID_RE.match(sid):
@@ -131,7 +137,7 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str, guard=None) ->
         page = PAGE
         send = SEND_FORM if fleet.can(me, "send", st, cfg) else '<p class=hint id=nosend>You may look at this session, not type into it.</p>'
         kill = KILL_FORM if fleet.can(me, "kill", st, cfg) else ""
-        for k, v in (("@SENDFORM@", send), ("@KILL@", kill), ("@ARMJS@", ARM_JS if kill else ""), ("@BASE@", base_css), ("@KIT@", KIT_CSS), ("@NAV@", nav_html("ec2")), ("@MAX@", str(P.LINES_MAX)),
+        for k, v in (("@CHGCSS@", CHG_CSS), ("@CHGPANEL@", CHG_PANEL), ("@CHGSCRIPT@", CHG_SCRIPT), ("@SENDFORM@", send), ("@KILL@", kill), ("@ARMJS@", ARM_JS if kill else ""), ("@BASE@", base_css), ("@KIT@", KIT_CSS), ("@NAV@", nav_html("ec2")), ("@MAX@", str(P.LINES_MAX)),
                      ("@DEF@", str(P.LINES_DEFAULT)), ("@TMAX@", str(P.TEXT_MAX)), ("@SIDJS@", '"' + sid + '"'), ("@SID@", e(sid))):
             page = page.replace(k, v)
         return HTMLResponse(page)

@@ -109,7 +109,7 @@ def header_row(owner: str, cols: int = 7) -> str:
     return (f'<tr class=grouphead><td colspan={cols} style="background:#8881;font-weight:600">owner: {html.escape(owner)}</tr>')
 
 
-STRIP_FILTERS = (*fleet.STATES, "stuck")
+STRIP_FILTERS = (*fleet.STATES, "stuck", "overlapping")
 
 
 def norm_state(v: str) -> str:
@@ -123,7 +123,9 @@ def matches_state(row, state: str) -> bool:
         return True
     if row is None:
         return False
-    return "stuck" in row.flags if state == "stuck" else row.state == state
+    if state in ("stuck", "overlapping"):
+        return ("stuck" if state == "stuck" else "overlap") in row.flags
+    return row.state == state
 
 
 def filter_bar(base: str, who: str, group: str, state: str = "") -> str:

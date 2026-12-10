@@ -45,10 +45,11 @@ def _form(action: str, decision: str, label: str, *, cls: str = "btn", arm: str 
 def row_html(i: IB.Item, can_decide: bool = True) -> str:
     action = f"/api/fleet/inbox/{quote(i.id, safe='')}/decide"
     peek = f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek" style="text-decoration:none">Peek</a>' if i.session else ""
-    if i.kind == "done":
-        what = f'<b>Finished</b><div class=k>{e(i.text)}</div>'
-        acts = (f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek" style="text-decoration:none">Review changes</a> '
-                + _form(action, "seen", "Mark seen", cls="btn primary"))
+    if i.kind in ("done", "paused"):
+        what = (f'<b>Finished</b><div class=k>{e(i.text)}</div>' if i.kind == "done"
+                else f'<b>Paused</b><div class=k>{e(i.text)}. Nothing was stopped; resume when you have checked the overlap.</div>')
+        acts = (f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek#changes" style="text-decoration:none">Review changes</a> '
+                + (_form(action, "seen", "Mark seen", cls="btn primary") if i.kind == "done" else _form(action, "resume", "Resume", cls="btn primary")))
         risk = '<span class=hint>&ndash;</span>'
     else:
         args = json.dumps(i.args, indent=1, default=str)

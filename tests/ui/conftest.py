@@ -106,6 +106,27 @@ def mcp_app(tmp_root):
     a.stop()
 
 
+@pytest.fixture(scope="session")
+def changes_app(tmp_root):
+    """An app with roles and a gated template: alice's session CA and bob's CB changed the same file of the same repository, CC changed
+    another repository, carol's private CH changed the same file too (alice must see only "another session")."""
+    from fakes import CA, CB, CC, CH, EVIL_FILE, GATED
+    a = App(tmp_root, "changes", ROLES, visibility="team", base=GATED)
+    shared = {"numstat": "2\t1\tsrc/a.py\x00-\t-\timg/logo.png\x00" + "5\t0\t\x00old.txt\x00new.txt\x00",
+              "untracked": f"notes.md\x00{EVIL_FILE}\x00", "origin": "https://example.test/team/app.git"}
+    for sid, owner, vis in ((CA, "alice", "team"), (CB, "bob", "team"), (CC, "alice", "team"), (CH, "carol", "private")):
+        a.site.session(sid, name=f"s-{sid[:2]}", owner=owner, template="gated", visibility=vis)
+        a.site.pane(sid, "$ claude\n")
+    a.site.git(CA, {"/workspace": shared})
+    a.site.git(CB, {"/src/app": {**shared, "numstat": "1\t1\tsrc/a.py\x00", "untracked": ""}})
+    a.site.git(CH, {"/workspace": {**shared, "numstat": "1\t1\tsrc/a.py\x00", "untracked": ""}})
+    a.site.git(CC, {"/workspace": {"numstat": "3\t3\tother.py\x00", "untracked": "", "origin": "https://example.test/team/other.git"}})
+    for sid in (CA, CB, CC, CH):
+        a.site.gate_says(sid, {"pytest -q": [0, "3 passed\n"], "ruff check .": [1, "f.py:1: E501 line too long\n"], "mypy .": [0, ""]})
+    yield a
+    a.stop()
+
+
 def chromium_path(pw) -> str | None:
     if p := os.environ.get("AIRLOCK_UI_CHROMIUM"):
         return p

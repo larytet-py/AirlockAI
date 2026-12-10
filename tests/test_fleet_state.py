@@ -245,6 +245,9 @@ def test_api_fleet_returns_rows_for_both_modes_and_the_cli_prints_the_same(env, 
     env.docker(up=["aaaaaa11", "bbbbbb22"], cpu="1.0%")
     fake_approval(env.dir("bbbbbb22") / "inbox", tool="kubectl_apply")
     c = make_ui(env)
+    c.get("/api/fleet")                                        # the first answer starts the background samples (detached)
+    fleet.bg_wait()
+    fleet.invalidate()
     d = c.get("/api/fleet").json()
     rows = {r["id"]: r for r in d["rows"]}
     assert set(rows) == {"aaaaaa11", "bbbbbb22", "cccccc33"}

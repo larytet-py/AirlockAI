@@ -63,10 +63,24 @@ ROLES = """fleet:
   users: {olga: operator, vera: viewer}
 """
 
+GATED = BASE.replace("templates:\n", """templates:
+  gated:
+    description: With a quality gate
+    harness: claude
+    image: agent:dev
+    egress: model
+    gate:
+      tests: "pytest -q"
+      lint: "ruff check ."
+      types: "mypy ."
+""", 1)
+
 # ids: the app wants hex ids for peek and the audit page
 RUNNING, BLOCKED_GW, DONE, STOPPED, MARKUP, BLOCKED_SB = "aaaaaa11", "bbbbbb22", "cccccc33", "dddddd44", "eeeeee55", "ffffff66"
 HIDDEN = "abcabc77"
 MCPS, MCPS_HIDDEN = "ab12ab12", "cd34cd34"      # sessions of the MCP app: started from template `tooled` with docs connected
+CA, CB, CC, CH = "a1a1a1a1", "b2b2b2b2", "c3c3c3c3", "d4d4d4d4"     # the Changes app: alice's session, bob's (same file), a loner, carol's private one (same file)
+EVIL_FILE = "<img src=x onerror=\"window.__pwned=1\">.py"
 EVIL = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>'
 
 DOCKER = r'''#!__PY__
@@ -75,6 +89,14 @@ import json, os, sys
 d = os.environ["FAKE_DOCKER_DIR"]
 a = sys.argv[1:]
 running = set(open(d + "/running.txt").read().split()) if os.path.exists(d + "/running.txt") else set()
+wd = ""
+if a[:1] == ["exec"]:                      # `docker exec [-e K=V] [-w DIR] air-agent-<sid> cmd...`: drop the options
+    i = 1
+    while i < len(a) and a[i] in ("-e", "-w"):
+        if a[i] == "-w":
+            wd = a[i + 1]
+        i += 2
+    a = ["exec"] + a[i:]
 if a[:1] == ["inspect"]:
     for n in a[1:]:
         if n.startswith("air-agent-") and n[len("air-agent-"):] in running:
@@ -83,6 +105,43 @@ elif a[:1] == ["stats"]:
     for n in a[1:]:
         if n.startswith("air-agent-") and n[len("air-agent-"):] in running:
             print(n + "|2.5%|120MiB / 2GiB")
+elif a[:1] == ["exec"] and len(a) > 2 and a[2] in ("find", "git", "timeout"):
+    sid = a[1].removeprefix("air-agent-")
+    if sid not in running:
+        sys.stderr.write("Error response from daemon: No such container: " + a[1] + "\n"); sys.exit(1)
+    gp = d + "/git/" + sid + ".json"
+    repos = json.load(open(gp)) if os.path.exists(gp) else {}
+    if a[2] == "find":
+        sys.stdout.write("".join(p + "/.git\0" for p in repos))
+    elif a[2] == "git":
+        rest, i = [], 3
+        while i < len(a):
+            if a[i] == "-c":
+                i += 2
+                continue
+            rest.append(a[i]); i += 1
+        path, sub = rest[1], rest[2:]
+        r = repos.get(path)
+        if r is None:
+            sys.stderr.write("fatal: not a git repository\n"); sys.exit(128)
+        if sub[0] == "diff":
+            sys.stdout.write(r.get("numstat", ""))
+        elif sub[0] == "ls-files":
+            sys.stdout.write(r.get("untracked", ""))
+        elif sub[0] == "config":
+            if r.get("origin"):
+                print(r["origin"])
+            else:
+                sys.exit(1)
+    else:                                  # timeout -k 10 N sh -c CMD
+        cmd = a[-1]
+        with open(d + "/gate.log", "a") as f:
+            f.write(json.dumps([sid, wd, a[3:]]) + "\n")
+        gf = d + "/gate/" + sid + ".json"
+        says = json.load(open(gf)) if os.path.exists(gf) else {}
+        rc, out = says.get(cmd, [0, ""])
+        sys.stdout.write(out)
+        sys.exit(rc)
 elif a[:1] == ["exec"] and len(a) > 3 and a[2] == "tmux":
     sid = a[1].removeprefix("air-agent-")
     if sid not in running:
@@ -144,7 +203,7 @@ class Site:
         self.home = root / "home"
         self.bin = root / "bin"
         self.docker = root / "docker"
-        for p in (self.home / "sessions", self.home / "audit", self.bin, self.docker / "panes", self.docker / "clients"):
+        for p in (self.home / "sessions", self.home / "audit", self.bin, self.docker / "panes", self.docker / "clients", self.docker / "git", self.docker / "gate"):
             p.mkdir(parents=True)
         write_exe(self.bin / "docker", DOCKER)
         write_exe(self.bin / "kubectl", KUBECTL)
@@ -217,6 +276,18 @@ class Site:
 
     def pane(self, sid: str, text: str) -> None:
         (self.docker / "panes" / f"{sid}.txt").write_text(text)
+
+    def git(self, sid: str, repos: dict) -> None:
+        """What `git` says in the container of `sid`: {repo path: {"numstat", "untracked", "origin"}} (the fake docker answers from it)."""
+        (self.docker / "git" / f"{sid}.json").write_text(json.dumps(repos))
+
+    def gate_says(self, sid: str, says: dict) -> None:
+        """{command: [exit code, output]} for the gate commands run in the container of `sid`."""
+        (self.docker / "gate" / f"{sid}.json").write_text(json.dumps(says))
+
+    def gate_runs(self) -> list:
+        f = self.docker / "gate.log"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
 
     def sends(self) -> list:
         f = self.docker / "sends.log"

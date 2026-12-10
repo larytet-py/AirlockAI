@@ -220,9 +220,9 @@ def test_strip_counts_equal_summary_and_each_count_links_to_a_filter(env):
     nums, html_ = strip_numbers(c.get("/?tab=ec2").text)
     for st in fleet.STATES:
         assert nums[st] == str(summ["by_state"][st]), st
-    assert nums["stuck"] == str(summ["stuck"]) and nums["overlapping"] == "n/a" and nums["spend today"] == "n/a" and nums["slots"] == "2/3"
+    assert nums["stuck"] == str(summ["stuck"]) and nums["overlapping"] == str(summ["overlapping"]) == "0" and nums["spend today"] == "n/a" and nums["slots"] == "2/3"
     assert nums["working"] == "1" and nums["blocked"] == "1" and nums["stopped"] == "1"
-    for st in fleet.STATES + ("stuck",):
+    for st in fleet.STATES + ("stuck", "overlapping"):
         assert f'href="/?tab=ec2&amp;state={st}"' in html_, st
     # the PROD page counts gateway sessions only, and its links stay on /prod
     nums, html_ = strip_numbers(c.get("/prod").text)

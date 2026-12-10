@@ -61,6 +61,8 @@ class SessionRow:
     spend: float | None = None     # None means n/a (the harness reports no cost)
     ctx: float | None = None       # context used, percent; None means n/a
     visibility: str = ""           # private | team | everyone (the session's own, else fleet.default_visibility)
+    paused: bool = False           # a peer asked this session to pause after a collision (CHG-2); a flag only, nothing is stopped
+    overlaps: list[dict] = field(default_factory=list)   # CHG-2: [{"file", "repo", "peer", "label"}]; `peer` is "" when the user may not see it
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -349,6 +351,18 @@ def mark_seen(sid: str, user: str) -> None:
     session.save_state(st)
 
 
+def set_paused(sid: str, paused: bool, user: str, by: str = "", reason: str = "") -> None:
+    """CHG-2: set (or clear) the `paused` flag of a session. It is advice shown on the row and in the owner's inbox; nothing is stopped,
+    removed or typed into the session."""
+    st = session.load_state(sid)
+    if paused:
+        st.update(paused=True, paused_by=user, paused_at=time.time(), paused_for=by, paused_reason=redact(reason)[:300])
+    else:
+        for k in ("paused", "paused_by", "paused_at", "paused_for", "paused_reason"):
+            st.pop(k, None)
+    session.save_state(st)
+
+
 def set_group(sid: str, group: str) -> None:
     """FLT-11: a group is created by naming it; blank clears it."""
     group = (group or "").strip()
@@ -364,7 +378,7 @@ def set_group(sid: str, group: str) -> None:
 
 # ------------------------------------------------------------------ collection
 
-def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: float, check_detached: bool = False) -> SessionRow:
+def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: float, check_detached: bool = False, nonblocking: bool = False) -> SessionRow:
     sid, status, mode = st["id"], st.get("status", ""), st.get("mode", "sandbox")
     d = session.SESSIONS / sid
     s = (stats or {}).get(sid)
@@ -413,8 +427,11 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
         if now - last > stuck_after:
             flags.append("stuck")
             reason += f"; stuck: no output or audit event for {int(now - last)}s"
-    if check_detached and status == "running" and raw != "stopped" and (s or {}).get("running") and detached(sid):
+    if check_detached and status == "running" and raw != "stopped" and (s or {}).get("running") \
+            and (detached_cached(sid) if nonblocking else detached(sid)):
         flags.append("detached")
+    if st.get("paused"):
+        flags.append("paused")
     nodes = list(st.get("nodes") or []) or ([st["environment"]] if st.get("environment") else [])
     num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None   # noqa: E731
     return SessionRow(
@@ -423,7 +440,8 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
         template=redact(str(st.get("template") or "")), parent=st.get("parent") or None, name=redact(str(st.get("name") or "")),
         nodes=[redact(str(n)) for n in nodes], task=redact(str(st.get("task") or "")), harness=redact(str(st.get("harness") or "claude")),
         mcp=[redact(str(m)) for m in (st.get("mcp") or [])], budget=num(st.get("budget_usd")), spend=num(st.get("spend_usd")),
-        ctx=num(st.get("ctx")), visibility=st.get("visibility") if st.get("visibility") in FLEET_VISIBILITIES else "")
+        ctx=num(st.get("ctx")), visibility=st.get("visibility") if st.get("visibility") in FLEET_VISIBILITIES else "",
+        paused=bool(st.get("paused")))
 
 
 CACHE_TTL = 2.0                 # NFR-6: the whole `collect` result is reused for 2 s by pages and the nav badge (cached=True)
@@ -438,12 +456,63 @@ def invalidate() -> None:
     session.invalidate_stats()
 
 
-def _cache_key(cfg, user: str, detached: bool, mode: str | None) -> tuple:
-    return (user, bool(detached), mode or "", str(session.SESSIONS), json.dumps(getattr(cfg, "fleet", None) or {}, sort_keys=True, default=str))
+def _cache_key(cfg, user: str, detached: bool, mode: str | None, overlaps: bool = False) -> tuple:
+    return (user, bool(detached), mode or "", bool(overlaps), str(session.SESSIONS), json.dumps(getattr(cfg, "fleet", None) or {}, sort_keys=True, default=str))
+
+
+_bg: dict[tuple, tuple[float, object]] = {}
+_bg_inflight: set[tuple] = set()
+_bg_threads: list[threading.Thread] = []
+BG_TTL = 8.0                    # a background sample (detached, changes) is reused this long, then refreshed behind the request
+
+
+def swr(key: tuple, compute, ttl: float = BG_TTL):
+    """Stale-while-revalidate for per-session docker work that a page render must never wait for: returns the last sample at once
+    (None when there is none yet) and, when it is older than `ttl`, refreshes it in a daemon thread (one at a time per key)."""
+    with _cache_lock:
+        hit = _bg.get(key)
+        fresh = hit is not None and time.time() - hit[0] < ttl
+        start = not fresh and key not in _bg_inflight
+        if start:
+            _bg_inflight.add(key)
+
+    def run():
+        val = hit[1] if hit else None
+        try:
+            val = compute()
+        except Exception:                     # noqa: BLE001 - keep the old sample, try again after the ttl
+            pass
+        finally:
+            with _cache_lock:
+                _bg[key] = (time.time(), val)
+                _bg_inflight.discard(key)
+    if start:
+        t = threading.Thread(target=run, daemon=True, name="fleet-swr")
+        with _cache_lock:
+            _bg_threads[:] = [x for x in _bg_threads if x.is_alive()] + [t]
+        t.start()
+    return hit[1] if hit else None
+
+
+def bg_wait(timeout: float = 10.0) -> None:
+    """Wait for running background refreshes (tests)."""
+    for t in list(_bg_threads):
+        t.join(timeout)
+
+
+def bg_clear() -> None:
+    bg_wait()
+    with _cache_lock:
+        _bg.clear()
+
+
+def detached_cached(sid: str) -> bool:
+    """`detached(sid)` from the last background sample: False until one exists (the refresh is started, the next render has it)."""
+    return bool(swr(("detached", sid), lambda: detached(sid)))
 
 
 def collect(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, mode: str | None = None,
-            cached: bool = False) -> list[SessionRow]:
+            cached: bool = False, overlaps: bool = False, nonblocking: bool | None = None) -> list[SessionRow]:
     """With `cached=True` (pages, the nav badge) a result younger than CACHE_TTL for the same user, mode and policy is reused (copies of
     the rows); the default is the uncached path, which tests that count docker calls rely on.
 
@@ -451,15 +520,27 @@ def collect(cfg: Config | None = None, user: str | None = None, *, detached: boo
     or a session that cannot be read degrades that row (flag `error`), never the whole list.
 
     `detached=True` also asks each live session's tmux for its client count (one `docker exec` each, so only pages and the API
-    that show the rows ask for it); without it the `detached` flag is never set."""
+    that show the rows ask for it); without it the `detached` flag is never set.
+
+    `overlaps=True` also flags sessions that changed the same file of the same repository (CHG-2, `changes.annotate`): it reads the
+    changed files of every live sandbox session (cached 5 s each, no docker call when fewer than two are live), so only the pages and
+    the API that show the flag ask for it.
+
+    `nonblocking=True` (the default with `cached=True`) never waits for those per-session `docker exec` calls: `detached` and the
+    overlaps come from the last background sample (empty on the very first call; the refresh is started and the next render or poll
+    has it). `False` computes them synchronously (CLI, tests that count docker calls)."""
     user = user or acting()
-    key = _cache_key(cfg, user, detached, mode) if cached else None
+    nb = cached if nonblocking is None else nonblocking
+    key = _cache_key(cfg, user, detached, mode, overlaps) if cached else None
     if key is not None:
         with _cache_lock:
             hit = _cache.get(key)
         if hit and time.time() - hit[0] < CACHE_TTL:
             return [replace(r) for r in hit[1]]
-    rows = _collect(cfg, user, detached=detached, mode=mode, cached=cached)
+    rows = _collect(cfg, user, detached=detached, mode=mode, cached=cached, nonblocking=nb)
+    if overlaps:
+        from . import changes                 # lazy: changes.py imports this module
+        changes.annotate(rows, cfg, user, nonblocking=nb)
     if key is not None:
         with _cache_lock:
             _cache[key] = (time.time(), [replace(r) for r in rows])
@@ -469,7 +550,7 @@ def collect(cfg: Config | None = None, user: str | None = None, *, detached: boo
 STATS_MAX_AGE = 5.0             # pages and the nav badge reuse a docker stats sample this old (refreshed in the background)
 
 
-def _collect(cfg: Config | None, user: str, *, detached: bool, mode: str | None, cached: bool = False) -> list[SessionRow]:
+def _collect(cfg: Config | None, user: str, *, detached: bool, mode: str | None, cached: bool = False, nonblocking: bool = False) -> list[SessionRow]:
     now = time.time()
     stuck = stuck_after_s(cfg)
     try:
@@ -483,7 +564,7 @@ def _collect(cfg: Config | None, user: str, *, detached: bool, mode: str | None,
         if not can(user, "see", st, cfg):         # GOV-1, NFR-10: a row the user may not see is absent, not masked
             continue
         try:
-            rows.append(_row(st, now=now, user=user, stats=stats, stuck_after=stuck, check_detached=detached))
+            rows.append(_row(st, now=now, user=user, stats=stats, stuck_after=stuck, check_detached=detached, nonblocking=nonblocking))
             rows[-1].visibility = rows[-1].visibility or default_visibility(cfg)
         except Exception as e:                # noqa: BLE001 - one bad session must not take the list down
             rows.append(SessionRow(id=str(st.get("id", "?")), mode=st.get("mode", "sandbox"), status=str(st.get("status", "")),
@@ -506,6 +587,7 @@ def summary(rows: list[SessionRow]) -> dict:
         by_state[r.state] = by_state.get(r.state, 0) + 1
     return {"total": len(rows), "by_state": by_state, "stuck": sum("stuck" in r.flags for r in rows),
             "detached": sum("detached" in r.flags for r in rows), "unseen": sum(r.unseen for r in rows),
+            "overlapping": sum("overlap" in r.flags for r in rows),
             "groups": sorted({r.group for r in rows if r.group})}
 
 
@@ -518,21 +600,22 @@ def slot_use(cfg: Config | None, user: str) -> dict:
 
 
 def strip(cfg: Config | None, user: str, rows: list[SessionRow]) -> dict:
-    """The summary strip above the session list (FLT-9): `summary(rows)` plus `overlapping` (None = n/a until F8's collision
-    detection), `spend_today` (None = n/a until a cost source exists) and the slot totals over the nodes that have a limit (None when
+    """The summary strip above the session list (FLT-9): `summary(rows)` (which counts `overlapping`: rows with the `overlap` flag, so
+    pass rows from `collect(..., overlaps=True)`), `spend_today` (None = n/a until a cost source exists) and the slot totals over the nodes that have a limit (None when
     no limit is set)."""
     out = summary(rows)
     use = slot_use(cfg, user)
-    out.update(overlapping=None, spend_today=None,
+    out.update(spend_today=None,
                slots={"used": sum(v["used"] for v in use.values()), "max": sum(v["max"] for v in use.values())} if use else None)
     return out
 
 
-def snapshot(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, who: str = "all", group: str = "") -> dict:
+def snapshot(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, who: str = "all", group: str = "",
+             overlaps: bool = True, nonblocking: bool = False) -> dict:
     """What `GET /api/fleet` and `airlock fleet --json` return: the rows the user may see (GOV-1). `who="mine"` keeps the user's own
     sessions (FLT-8); `group="owner"` adds `by_owner`, the session ids per owner."""
     user = user or acting()
-    rows = collect(cfg, user, detached=detached)
+    rows = collect(cfg, user, detached=detached, overlaps=overlaps, nonblocking=nonblocking)
     if who == "mine":
         rows = [r for r in rows if r.owner == user]
     out = {"rows": [r.to_json() for r in rows], "summary": summary(rows)}

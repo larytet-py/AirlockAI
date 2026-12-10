@@ -185,9 +185,10 @@ def test_config_validate_covers_templates_and_old_configs_load_unchanged(env, ca
     assert ex.value.code == 2
     ex_lines = (ROOT / "airlock.example.yaml").read_text().splitlines()               # the commented example is real YAML once enabled
     start = next(i for i, ln in enumerate(ex_lines) if ln.startswith("# templates:"))
-    block = "\n".join(ln[2:] for ln in ex_lines[start:start + 14] if ln.startswith("#  ") or ln.startswith("# templates:"))
+    block = "\n".join(ln[2:] for ln in ex_lines[start:start + 18] if ln.startswith("#  ") or ln.startswith("# templates:"))
     env.cfgfile.write_text(BASE + block + "\n")
     assert list(C.load_config(str(env.cfgfile)).templates) == ["dev"]
+    assert set(C.load_config(str(env.cfgfile)).templates["dev"]["gate"]) == {"tests", "lint", "types", "timeout_s"}      # the F8 example is real too
     env.conf("")                                                                        # NFR-8: no templates block at all
     assert C.load_config(str(env.cfgfile)).templates == {}
 

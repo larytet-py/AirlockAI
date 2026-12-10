@@ -255,7 +255,7 @@ function sessionTick(d,fl){let dead=0,reload=false;
   const st=$('#stamp');if(st)st.textContent='updated '+new Date().toLocaleTimeString()}
 setInterval(()=>{for(const c of $$('[data-starting]')){const s=Math.max(0,Math.round(Date.now()/1000-Number(c.dataset.starting)));const t=c.querySelector('.t');if(t)t.textContent='starting… '+fmtSecs(s)}},1000);
 async function sessionPoll(){try{const r=await fetch('/api/sessions/stats');if(!r.ok)return;let fl={};
-  try{const f=await fetch('/api/fleet?detached=0');if(f.ok)for(const x of (await f.json()).rows)fl[x.id]=x}catch(e){}
+  try{const f=await fetch('/api/fleet?detached=0&overlaps=0');if(f.ok)for(const x of (await f.json()).rows)fl[x.id]=x}catch(e){}
   sessionTick(await r.json(),fl)}catch(e){}}
 if($('tr[data-kind=sess],tr[data-kind=psess]')){sessionPoll();setInterval(sessionPoll,5000)}
 syncBars();
