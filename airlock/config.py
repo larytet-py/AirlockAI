@@ -151,6 +151,59 @@ def check_fleet(v: dict) -> dict:
         raise ValueError("fleet.user_header must be an HTTP header name (letters, digits, dash)")
     return v
 
+TEMPLATE_KEYS = {"harness", "image", "egress", "mounts", "budget_usd", "idle_sleep_s", "remove_after_s", "mcp", "setup", "secrets", "description"}
+TEMPLATE_REQUIRED = ("harness", "image", "egress")
+EGRESS_PROFILES = ("model", "mirrors")          # narrowest first: model API only, then plus the package mirrors
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@\-]{0,200}$")
+ID_LIST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+
+
+def _id_list(v, what: str) -> list[str]:
+    if not isinstance(v, list) or any(not isinstance(x, str) or not ID_LIST_RE.match(x) for x in v):
+        raise ValueError(f"{what} must be a list of names (letters, digits, dot, dash, underscore)")
+    if len(set(v)) != len(v):
+        raise ValueError(f"{what} lists a name twice")
+    return v
+
+
+def check_templates(v: dict) -> dict:
+    """The optional `templates:` block (docs/fleet/FLEET_SRS.md LIF-1): unknown keys, missing required keys and bad values are refused,
+    each message names the template and the key. `setup` and `secrets` are validated and kept but not acted on in phase 1."""
+    if not isinstance(v, dict):
+        raise ValueError("templates must be a mapping of template name to its settings")
+    for name, t in v.items():
+        w = f"templates.{name}"
+        if not isinstance(name, str) or not NAME_RE.match(name):
+            raise ValueError(f"templates: bad template name {name!r}")
+        if not isinstance(t, dict):
+            raise ValueError(f"{w} must be a mapping")
+        bad = set(t) - TEMPLATE_KEYS
+        if bad:
+            raise ValueError(f"{w}: unknown key(s) {', '.join(sorted(map(str, bad)))}")
+        missing = [k for k in TEMPLATE_REQUIRED if k not in t]
+        if missing:
+            raise ValueError(f"{w}: missing required key(s) {', '.join(missing)}")
+        if not isinstance(t["harness"], str) or not re.match(r"^[a-z][a-z0-9_-]{0,31}$", t["harness"]):
+            raise ValueError(f"{w}.harness must be a lower-case name such as claude")
+        if not isinstance(t["image"], str) or not IMAGE_RE.match(t["image"]):
+            raise ValueError(f"{w}.image must be a docker image reference")
+        if t["egress"] not in EGRESS_PROFILES:
+            raise ValueError(f"{w}.egress must be one of {', '.join(EGRESS_PROFILES)}")
+        for k in ("mounts", "mcp", "secrets"):
+            if k in t:
+                _id_list(t[k], f"{w}.{k}")
+        b = t.get("budget_usd")
+        if "budget_usd" in t and (isinstance(b, bool) or not isinstance(b, (int, float)) or b <= 0):
+            raise ValueError(f"{w}.budget_usd must be a positive number of US dollars")
+        for k in ("idle_sleep_s", "remove_after_s"):
+            if k in t:
+                _count(t[k], f"{w}.{k}")
+        if "setup" in t and (not isinstance(t["setup"], str) or len(t["setup"]) > 4000):
+            raise ValueError(f"{w}.setup must be a script of at most 4000 characters (validated, not run in phase 1)")
+        if "description" in t and (not isinstance(t["description"], str) or len(t["description"]) > 300):
+            raise ValueError(f"{w}.description must be text of at most 300 characters")
+    return v
+
 
 class Config(Strict):
     version: Literal[1] = 1
@@ -162,11 +215,17 @@ class Config(Strict):
     query_patterns: list[dict[str, Any]] = []
     integrations: dict[str, Any] = {}
     fleet: dict[str, Any] = {}      # optional: see FLEET_KEYS and check_fleet above
+    templates: dict[str, Any] = {}  # optional: session templates, see check_templates above
 
     @field_validator("fleet")
     @classmethod
     def _check_fleet(cls, v):
         return check_fleet(v)
+
+    @field_validator("templates")
+    @classmethod
+    def _check_templates(cls, v):
+        return check_templates(v)
 
     def node(self, name: str) -> Node:
         for n in self.nodes:

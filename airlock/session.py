@@ -191,10 +191,30 @@ def current_user() -> str:
 
 
 def fleet_fields(owner: str | None = None, group: str = "", template: str = "", parent: str | None = None,
-                 mcp: list[str] | None = None, budget_usd: float | None = None, ttl: dict | None = None) -> dict:
-    """Optional fleet fields of the session state (docs/fleet/FLEET_SRS.md section 7), set at start. Old records lack them."""
-    return {"owner": owner or current_user(), "group": group, "template": template, "parent": parent, "mcp": list(mcp or []),
-            "budget_usd": budget_usd, "ttl": ttl, "seen": {}}
+                 mcp: list[str] | None = None, budget_usd: float | None = None, ttl: dict | None = None,
+                 task: str = "", name: str = "", harness: str = "") -> dict:
+    """Optional fleet fields of the session state (docs/fleet/FLEET_SRS.md section 7), set at start. Old records lack them.
+    `task`, `name` and `harness` are written only when given (a spawn sets them)."""
+    out = {"owner": owner or current_user(), "group": group, "template": template, "parent": parent, "mcp": list(mcp or []),
+           "budget_usd": budget_usd, "ttl": ttl, "seen": {}}
+    out.update({k: v for k, v in (("task", task), ("name", name), ("harness", harness)) if v})
+    return out
+
+
+def mount_name(m: dict) -> str:
+    return str(m["container"]).rsplit("/", 1)[-1]
+
+
+def pick_mounts(mounts: list[dict], names: list[str] | None) -> list[dict]:
+    """The mounts a template allows: those whose folder name is in `names` (None: all). A name that is not an enabled source folder
+    is an error, never silently dropped."""
+    if names is None:
+        return mounts
+    have = {mount_name(m) for m in mounts}
+    missing = [n for n in names if n not in have]
+    if missing:
+        raise ConfigError(f"mount(s) {', '.join(missing)}: not an enabled source folder (have: {', '.join(sorted(have)) or 'none'})")
+    return [m for m in mounts if mount_name(m) in names]
 
 
 def live_ids() -> set[str]:
@@ -323,7 +343,9 @@ def finish_model_login(ag: str, d: Path, token: str | None) -> None:
 
 
 def start_session(cfg: Config, node_names: list[str], *, model_login: bool = True, mirrors: bool = False,
-                  image: str = IMAGE, ttl: str | None = None, fleet: dict | None = None) -> dict:
+                  image: str = IMAGE, ttl: str | None = None, fleet: dict | None = None, mount_names: list[str] | None = None) -> dict:
+    """`mount_names` (a spawn from a template): mount only the source folders with these names (`pick_mounts`); None mounts every
+    enabled folder as before."""
     nodes = [cfg.node(n) for n in node_names]
     if not nodes:
         raise ConfigError("a session needs at least one node")
@@ -351,7 +373,7 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
         pub = (d / "id_ed25519.pub").read_text()
         ips = {n.name: resolve_ip(n.ssh_exec().host) for n in nodes}
         st["ips"] = ips
-        st["sources"] = sources.mounts(sandbox=True, nodes=node_names)
+        st["sources"] = pick_mounts(sources.mounts(sandbox=True, nodes=node_names), mount_names)
         for n in nodes:
             acc = nodeaccess.enable_access(n, sid, pub, str(d / "id_ed25519"), ttl=ttl, audit=audit)
             if not acc.ready:
@@ -723,6 +745,80 @@ def sweep(cfg: Config) -> dict[str, list[str]]:
         if stale:
             removed[n.name] = stale
     return removed
+
+
+def revoke_mcp_tokens(sid: str, st: dict) -> list[str]:
+    """HOOK (F7, LIF-5, MCP-6): drop the MCP tokens of the session and stop its MCP wiring. There is no MCP registry yet, so this
+    revokes nothing and returns []. F7 replaces the body; kill_session already calls it first, before egress is closed."""
+    return []
+
+
+def kill_session(cfg: Config, sid: str, user: str | None = None) -> dict:
+    """LIF-5, the kill switch: in this order revoke the MCP tokens (F7 hook), close egress (the egress container goes first, so the
+    agent can reach nothing even if a later step is slow), then `stop_session`: remove the agent and the other containers and
+    networks, revoke the session's ssh key and sudo rule on every node, delete the key files and the ssh config entry. Audited as
+    `session.kill` with the acting user. A session that is already stopped is refused."""
+    st = load_state(sid)
+    if st["status"] == "stopped":
+        raise ConfigError(f"session {sid} is already stopped")
+    user = user or audit_user()
+    audit = Audit(sid)
+    mcp = revoke_mcp_tokens(sid, st)
+    for c in st.get("containers", []):
+        if c.startswith("air-egress-"):
+            docker("rm", "-f", c, check=False)
+    st = stop_session(cfg, sid)
+    audit.log("controller", "session.kill", **_audit_nodes(st), user=user, status=st["status"], mcp_revoked=mcp,
+              egress_closed=True, key_revoked=not st.get("needs_cleanup"), pending=st.get("needs_cleanup") or [])
+    return st
+
+
+def sleep_session(cfg: Config, sid: str, idle_s: float | None = None) -> dict:
+    """LIF-4: put a session to sleep: stop it (containers and networks removed, node access revoked) and keep its workspace and
+    record, marked `slept_at`. Audited as `session.idle_sleep`."""
+    st = stop_session(cfg, sid)
+    if st["status"] == "stopped":
+        st["slept_at"] = time.time()
+        save_state(st)
+    Audit(sid).log("controller", "session.idle_sleep", **_audit_nodes(st), user="ttl", idle_s=idle_s, status=st["status"],
+                   workspace_kept=True)
+    return st
+
+
+def sweep_idle(cfg: Config) -> dict[str, list[str]]:
+    """LIF-4, the idle TTL. For every session with a `ttl` record: a running session whose fleet state has been idle (or done) for
+    `idle_sleep_s` is put to sleep; a sleeping one is removed (record and workspace deleted, audit kept) `remove_s` after it fell
+    asleep. Busy, blocked and stopped-by-hand sessions are never touched. The idle clock is the fleet state's `since`, so it starts
+    when the console first saw the session idle. Returns {"slept": [ids], "removed": [ids]}; one failing session does not stop the rest."""
+    from . import fleet as fleetmod
+    now = time.time()
+    out: dict[str, list[str]] = {"slept": [], "removed": []}
+    try:
+        stats = session_stats(sizes=False)
+    except Exception:       # noqa: BLE001 - docker unknown: never put anything to sleep on a guess
+        stats = None
+    stuck = fleetmod.stuck_after_s(cfg)
+    for st in list_sessions():
+        ttl = st.get("ttl") or {}
+        sid = st.get("id", "?")
+        try:
+            if st.get("status") == "stopped" and st.get("slept_at"):
+                rm = ttl.get("remove_s")
+                if rm and now - st["slept_at"] >= rm:
+                    Audit(sid).log("controller", "session.idle_remove", **_audit_nodes(st), user="ttl", asleep_s=int(now - st["slept_at"]))
+                    delete_session(sid)
+                    out["removed"].append(sid)
+                continue
+            lim = ttl.get("idle_sleep_s")
+            if st.get("status") != "running" or not lim or stats is None:
+                continue
+            row = fleetmod._row(st, now=now, user="", stats=stats, stuck_after=stuck)
+            if row.state in ("idle", "done") and row.since is not None and now - row.since >= lim:
+                if sleep_session(cfg, sid, idle_s=int(now - row.since))["status"] == "stopped":
+                    out["slept"].append(sid)
+        except Exception as ex:      # noqa: BLE001
+            Audit(sid).log("controller", "session.ttl_error", user="ttl", error=redact(str(ex))[:300])
+    return out
 
 
 def exec_in(sid: str, *cmd: str, timeout: float = 60) -> subprocess.CompletedProcess:

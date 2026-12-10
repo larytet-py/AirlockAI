@@ -15,7 +15,7 @@ from . import peek as P
 from . import session
 from . import fleet
 from .config import ConfigError, load_config
-from .ui_kit import KIT_CSS
+from .ui_kit import ARM_JS, KIT_CSS
 
 e = html.escape
 
@@ -29,28 +29,35 @@ background:#000;color:#ddd;border-radius:8px;font:12.5px/1.35 ui-monospace,"SF M
 <span class=hint id=stamp>loading&hellip;</span><label class=hint>lines <input id=lines type=number min=1 max=@MAX@ value=@DEF@ style="width:5rem"></label>
 <label class=hint><input type=checkbox id=live checked> refresh every 2 s</label>
 <a class=btn href="/sessions/@SID@/term?cmd=claude" target=_blank rel=noopener style="text-decoration:none">Open claude &#x2197;</a>
-<a class=btn href="/audit/@SID@" style="text-decoration:none">Audit</a></div>
+<a class=btn href="/audit/@SID@" style="text-decoration:none">Audit</a>@KILL@</div>
 <pre id=out aria-label="Terminal output" aria-live=off tabindex=0></pre>
-<form class=send id=sendf autocomplete=off><input id=text name=text maxlength=@TMAX@ placeholder="Send to the agent, Enter sends" aria-label="Text to send">
-<button class="btn primary" id=sendb>Send</button></form><div id=msg role=status></div>
+@SENDFORM@<div id=msg role=status></div>
 <script>
 const SID=@SIDJS@,out=document.getElementById('out'),msg=document.getElementById('msg'),stamp=document.getElementById('stamp');
 const say=(t,bad)=>{msg.textContent=t;msg.className=bad?'err':'okmsg'};
-let busy=false;
+let busy=false,blocked=false;
+function setBlocked(b,why){blocked=b;const sb=document.getElementById('sendb');if(!sb)return;sb.disabled=b;
+  sb.title=b?('Session is blocked: '+(why||'decide the pending request first')):''}
 async function refresh(){if(busy||document.hidden)return;busy=true;
   try{const n=Math.max(1,Math.min(@MAX@,parseInt(document.getElementById('lines').value,10)||@DEF@));
     const r=await fetch('/api/fleet/sessions/'+SID+'/peek?lines='+n,{headers:{accept:'application/json'}});const j=await r.json();
     if(!r.ok){say(j.error||('error '+r.status),true);return}
+    setBlocked(j.state==='blocked',j.reason);
     const near=out.scrollHeight-out.scrollTop-out.clientHeight<40;out.textContent=j.text;if(near)out.scrollTop=out.scrollHeight;
     stamp.textContent='updated '+new Date().toLocaleTimeString()}
   catch(x){say('peek failed',true)}finally{busy=false}}
-document.getElementById('sendf').addEventListener('submit',async ev=>{ev.preventDefault();
-  const t=document.getElementById('text'),b=document.getElementById('sendb');if(!t.value.trim())return;b.disabled=true;
+const sendf=document.getElementById('sendf');if(sendf)sendf.addEventListener('submit',async ev=>{ev.preventDefault();
+  const t=document.getElementById('text'),b=document.getElementById('sendb');if(!t.value.trim()||blocked)return;b.disabled=true;
   try{const r=await fetch('/api/fleet/sessions/'+SID+'/send',{method:'POST',headers:{accept:'application/json'},body:new URLSearchParams({text:t.value})});
     const j=await r.json();if(r.ok){t.value='';say('sent',false);refresh()}else say(j.error||('error '+r.status),true)}
-  catch(x){say('send failed',true)}finally{b.disabled=false;t.focus()}});
-setInterval(()=>{if(document.getElementById('live').checked)refresh()},2000);refresh();document.getElementById('text').focus();
-</script></main>"""
+  catch(x){say('send failed',true)}finally{b.disabled=blocked;t.focus()}});
+setInterval(()=>{if(document.getElementById('live').checked)refresh()},2000);refresh();const tx=document.getElementById('text');if(tx)tx.focus();
+@ARMJS@</script></main>"""
+
+SEND_FORM = """<form class=send id=sendf autocomplete=off><input id=text name=text maxlength=@TMAX@ placeholder="Send to the agent, Enter sends" aria-label="Text to send">
+<button class="btn primary" id=sendb>Send</button></form>"""
+KILL_FORM = """<form method=post action="/api/fleet/sessions/@SID@/kill" style="display:inline"><input type=hidden name=confirm value=1>
+<button class="btn danger" id=killb data-arm="Kill session?" title="Kill switch: revoke the ssh key, close egress, stop the session">Kill</button></form>"""
 
 
 def status_of(msg: str) -> int:
@@ -65,8 +72,10 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str, guard=None) ->
     @app.get("/api/fleet/sessions/{sid}/peek")
     def api_peek(sid: str, lines: str = str(P.LINES_DEFAULT)):
         try:
-            text = P.peek(sid, lines, user=fleet.acting(), cfg=load_config(config_path))
-            return {"id": sid, "lines": P.clamp_lines(lines), "text": text}
+            cfg = load_config(config_path)
+            text = P.peek(sid, lines, user=fleet.acting(), cfg=cfg)
+            row = fleet.collect_one(session.load_state(sid), fleet.acting(), cfg)
+            return {"id": sid, "lines": P.clamp_lines(lines), "text": text, "state": row.state, "reason": row.reason}
         except ConfigError as ex:
             return fail(ex)
 
@@ -114,8 +123,11 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str, guard=None) ->
             return HTMLResponse(e(str(ex)) if ex.status == 403 else "unknown session", status_code=ex.status)
         if st.get("status") != "running":
             return HTMLResponse(f"session {e(sid)} is not running", status_code=409)
+        cfg, me = load_config(config_path), fleet.acting()
         page = PAGE
-        for k, v in (("@BASE@", base_css), ("@KIT@", KIT_CSS), ("@NAV@", nav_html("ec2")), ("@MAX@", str(P.LINES_MAX)),
+        send = SEND_FORM if fleet.can(me, "send", st, cfg) else '<p class=hint id=nosend>You may look at this session, not type into it.</p>'
+        kill = KILL_FORM if fleet.can(me, "kill", st, cfg) else ""
+        for k, v in (("@SENDFORM@", send), ("@KILL@", kill), ("@ARMJS@", ARM_JS if kill else ""), ("@BASE@", base_css), ("@KIT@", KIT_CSS), ("@NAV@", nav_html("ec2")), ("@MAX@", str(P.LINES_MAX)),
                      ("@DEF@", str(P.LINES_DEFAULT)), ("@TMAX@", str(P.TEXT_MAX)), ("@SIDJS@", '"' + sid + '"'), ("@SID@", e(sid))):
             page = page.replace(k, v)
         return HTMLResponse(page)

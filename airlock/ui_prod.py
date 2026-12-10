@@ -145,7 +145,18 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
                     f'aria-label="{e(t)}: {mode}, click to set {nxt}"><span class=dot></span><span class=t>{e(label)}</span></button></form>')
         return f'<div style="display:flex;flex-wrap:wrap;gap:.25rem">{out}</div>'
 
+    def tool_text(env: E.Environment) -> str:
+        """The same chips without the click: for a user who may not change tools."""
+        out = ""
+        for t in sorted(E.TOOLS):
+            cur = env.tool(t)
+            mode = "off" if cur is None else (cur.get("mode", "read") if t in MODE_TOOLS else "on")
+            cls = {"off": "c-idle", "read": "c-ok", "on": "c-ok", "approve_writes": "c-warn"}[mode]
+            out += chip(cls, t if mode == "off" else f"{t}: {mode.replace('_', ' ')}")
+        return f'<div style="display:flex;flex-wrap:wrap;gap:.25rem">{out}</div>'
+
     def env_rows(cfg) -> str:
+        adm, starter = guard.is_admin(cfg), fleet.can_start(fleet.acting(), cfg)      # GOV-1: controls a user cannot use are not shown
         registered = E.environments(cfg)
         templates = (cfg.defaults or {}).get("links", {}) or {}
         gw = [s for s in fleet.visible(cfg, fleet.acting(), session.list_sessions()) if s.get("mode") == "gateway"]
@@ -159,7 +170,8 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
                    f"secrets {sum(1 for st in sec.values() if st == 'present')}", e(ex.mode) + (f" via {e(ex.host)}" if ex.host else "")]
             subline = " &middot; ".join(sub) + (f'<div style="color:var(--bad)">missing secrets: {e(", ".join(miss))}</div>' if miss else "")
             links = " ".join(f'<a class=lnk href="{e(u)}" target=_blank rel=noopener>{e(k)}</a>' for k, u in E.env_links(env, templates).items())
-            name = edit_name(n, f"/prod/envs/{q}/rename", pattern=NODE_NAME_PATTERN, placeholder="cluster name", size=22)
+            name = (edit_name(n, f"/prod/envs/{q}/rename", pattern=NODE_NAME_PATTERN, placeholder="cluster name", size=22) if adm
+                    else f"<b>{e(n)}</b>")
             secform = (f'<form id=sec{i} method=post action="/prod/envs/{q}/secret" class=inline hidden>'
                        '<input name=var placeholder="VAR (e.g. PG_DSN)" size=14 required aria-label="Secret name">'
                        '<input type=password name=value placeholder="value (never shown again)" size=24 autocomplete=off required aria-label="Secret value">'
@@ -176,15 +188,19 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
             cnt = " ".join(x for x in (f"<span><b>{len(mine) - dead}</b> running</span>" if len(mine) - dead else "",
                                        f"<span class=hot><b>{dead}</b> not running</span>" if dead else "") if x)
             cnt = f'<span class="meta row">{cnt}</span>' if cnt else "<span class=hint>&ndash;</span>"
-            items = [mi_post("Start session", "/prod/sessions", "env", n, need="up", key="s", extra='data-start data-busy="Starting…"'),
-                     mi_act("Rename", "rename"), mi_act("Set secret…", "reveal", target=f"sec{i}"),
-                     mi_act("Tool settings…", "reveal", target=f"tools{i}"), mi_act("Exec mode…", "reveal", target=f"mode{i}"),
-                     mi_post("Refresh kubectl token", "/prod/envs/refresh", "sel", n), "-",
-                     mi_post("Remove from list", "/prod/envs/bulk-delete", "sel", n, danger=True, arm="Remove from the list?")]
+            items = [mi_post("Start session", "/prod/sessions", "env", n, need="up", key="s", extra='data-start data-busy="Starting…"')] if starter else []
+            if adm:
+                items += [mi_act("Rename", "rename"), mi_act("Set secret…", "reveal", target=f"sec{i}"),
+                          mi_act("Tool settings…", "reveal", target=f"tools{i}"), mi_act("Exec mode…", "reveal", target=f"mode{i}"),
+                          mi_post("Refresh kubectl token", "/prod/envs/refresh", "sel", n), "-",
+                          mi_post("Remove from list", "/prod/envs/bulk-delete", "sel", n, danger=True, arm="Remove from the list?")]
+            if not adm:
+                secform = modeform = toolsform = ""
+            tick = (f'<input type=checkbox class=rowsel name=sel value="{e(n)}" form=ebulk aria-label="Select {e(n)}">' if items else "")
             rows += (f'<tr data-kind=env data-key="{e(n)}" data-env="{e(n)}" data-up={0 if env.kube_context else 1}>'
-                     f'<td><input type=checkbox class=rowsel name=sel value="{e(n)}" form=ebulk aria-label="Select {e(n)}">'
-                     f'<td>{name}<small class=sub>{subline}</small>{secform}{modeform}{status}<td>{tool_chips(env)}{toolsform}'
-                     f'<td>{links}<td>{cnt}<td>{kebab(n)}{menu(n, items)}</tr>')
+                     f'<td>{tick}'
+                     f'<td>{name}<small class=sub>{subline}</small>{secform}{modeform}{status}<td>{tool_chips(env) if adm else tool_text(env)}{toolsform}'
+                     f'<td>{links}<td>{cnt}<td>{kebab(n) + menu(n, items) if items else ""}</tr>')
         return rows or '<tr><td colspan=7 class=hint>No kubectl contexts found and no environments in the config. Use "Add environment".</tr>'
 
     def tools_form(env: E.Environment, i: int = 0) -> str:
@@ -235,10 +251,10 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
         ctx = "".join(f'<option value="{e(c)}">' for c in E.kubectl_contexts())
         checks = " ".join(f'<label><input type=checkbox name="on_{t}" value=1 {"checked" if t == "kubernetes" else ""}> {t}</label>' for t in sorted(E.TOOLS))
         gw = [s for s in fleet.visible(cfg, fleet.acting(), session.list_sessions()) if s.get("mode") == "gateway"]
-        env_bar = bulk_bar("env", "cluster", "clusters", [
+        adm, starter = guard.is_admin(cfg), fleet.can_start(fleet.acting(), cfg)
+        env_bar = bulk_bar("env", "cluster", "clusters", ([
             bar_btn("Start session", "ebulk", "/prod/sessions", need="up", only=True, labeln="Start {n} sessions", primary=True,
-                    busy="Starting…", start=True),
-            bar_btn("Refresh tokens", "ebulk", "/prod/envs/refresh", busy="Refreshing…")])
+                    busy="Starting…", start=True)] if starter else []) + ([bar_btn("Refresh tokens", "ebulk", "/prod/envs/refresh", busy="Refreshing…")] if adm else []))
         sess_bar = bulk_bar("psess", "session", "sessions", [
             bar_btn("Stop & remove", "psbulk", "/prod/sessions/bulk-remove", arm="Stop {n} running & remove?", arm_need="live", danger=True),
             bar_btn("Stop only", "psbulk", "/prod/sessions/bulk-stop", need="live", only=True),
@@ -249,6 +265,8 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
                            sess_hint=f'{sum(1 for s in gw if s["status"] == "running")} running',
                            prune=prune_button("/prod/sessions/prune", sum(1 for s in gw if session_dead(s))))
         body = body.replace("<div class=tablewrap><table id=sess", filter_bar("/prod", who, group) + "<div class=tablewrap><table id=sess", 1)
+        if not adm:                                                  # GOV-1: only admins add environments
+            body = re.sub(r"<details><summary class=btn.*?</details>", "", body, count=1, flags=re.S)
         return tab_response(body)
 
     @app.get("/api/prod/stats")
@@ -300,6 +318,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
 
     @app.post("/prod/envs")
     async def env_add(request: Request):
+        guard.admin()
         form = await request.form()
 
         def go():
@@ -331,6 +350,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
 
     @app.post("/prod/rescan")
     def rescan():
+        guard.admin()
         return back(auto_register)
 
     try:
@@ -340,6 +360,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
 
     @app.post("/prod/envs/{name}/rename")
     def env_rename(name: str, new: str = Form(...)):
+        guard.admin()
         def go():
             busy = [s["id"] for s in gwsession.gateway_sessions() if s.get("environment") == name]
             if busy:
@@ -349,10 +370,12 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
 
     @app.post("/prod/envs/{name}/mode")
     def env_mode(name: str, mode: str = Form(...), host: str = Form("")):
+        guard.admin()
         return back(lambda: E.set_env_exec(config_path, name, mode, host))
 
     @app.post("/prod/envs/bulk-delete")
     def env_bulk_delete(sel: list[str] = Form([])):
+        guard.admin()
         def go():
             busy = {n: [s["id"] for s in gwsession.gateway_sessions() if s.get("environment") == n] for n in sel}
             busy = {n: v for n, v in busy.items() if v}
@@ -365,6 +388,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
     async def env_tools(name: str, request: Request):
         """Either the full tools form, or one chip click: `tool` + `mode` (off | read | approve_writes), which changes that tool
         only and keeps the others and their settings as they are (UI_REFACTOR_SPEC 7.4)."""
+        guard.admin()
         form = await request.form()
 
         def one():
@@ -418,6 +442,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
 
     @app.post("/prod/envs/{name}/secret")
     def env_secret(name: str, var: str = Form(...), value: str = Form(...)):
+        guard.admin()
         return back(lambda: E.write_secret(E.environment(load_config(config_path), name), var.strip(), value))
 
     # ------------------------------------------------------------------ sessions

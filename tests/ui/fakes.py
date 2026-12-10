@@ -22,6 +22,20 @@ environments:
     exec: {mode: direct}
     tools:
       - kubernetes: {mode: read, namespaces: [app]}
+templates:
+  dev:
+    description: One agent, model API only
+    harness: claude
+    image: agent:dev
+    egress: model
+    budget_usd: 5
+    idle_sleep_s: 3600
+    remove_after_s: 86400
+  wide:
+    description: With the package mirrors
+    harness: claude
+    image: agent:wide
+    egress: mirrors
 """
 ROLES = """fleet:
   user_header: X-Remote-User
@@ -66,7 +80,7 @@ elif a[:1] == ["exec"] and len(a) > 3 and a[2] == "tmux":
 else:
     pass
 '''
-KUBECTL = '#!/bin/sh\nif [ "$1" = config ]; then echo uat-ctx; exit 0; fi\necho "Unable to connect to the server (fake)" >&2\nexit 1\n'
+KUBECTL = '#!/bin/sh\nif [ "$1" = config ] && [ "$2" = view ]; then echo \'{"clusters":[{"name":"c","cluster":{"server":"https://k.invalid"}}],"users":[{"name":"u","user":{"token":"t"}}],"contexts":[{"name":"uat-ctx","context":{"cluster":"c","user":"u"}}]}\'; exit 0; fi\nif [ "$1" = config ]; then echo uat-ctx; exit 0; fi\necho "Unable to connect to the server (fake)" >&2\nexit 1\n'
 
 
 def write_exe(path: Path, text: str) -> None:

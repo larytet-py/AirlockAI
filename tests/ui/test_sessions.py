@@ -97,12 +97,12 @@ def test_rename_in_place(app, page_for):
     page = page_for(app)
     visit(page, app, "/?tab=ec2", 1280, "ec2-rename")
     row = page.locator('tr[data-sid="c2c2c202"]')
-    row.locator(".nm").click()
-    box = row.locator(".nmwrap input")
+    row.locator(".nm").first.click()
+    box = row.locator(".nmwrap input[name=name]")
     assert box.is_visible() and box.input_value() == "before"
     box.press("Escape")                                             # Esc cancels
-    assert row.locator(".nm").is_visible() and row.locator(".nm").inner_text() == "before"
-    row.locator(".nm").click()
+    assert row.locator(".nm").first.is_visible() and row.locator(".nm").first.inner_text() == "before"
+    row.locator(".nm").first.click()
     box.fill("after-name")
     box.press("Enter")
     page.wait_for_url("**/")  # redirect back to the list

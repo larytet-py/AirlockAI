@@ -42,7 +42,7 @@ def _form(action: str, decision: str, label: str, *, cls: str = "btn", arm: str 
             f'<button class="{cls}"{a}>{e(label)}</button></form>')
 
 
-def row_html(i: IB.Item) -> str:
+def row_html(i: IB.Item, can_decide: bool = True) -> str:
     action = f"/api/fleet/inbox/{quote(i.id, safe='')}/decide"
     peek = f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek" style="text-decoration:none">Peek</a>' if i.session else ""
     if i.kind == "done":
@@ -57,7 +57,8 @@ def row_html(i: IB.Item) -> str:
         risk = chip({"read": "c-ok", "question": "c-warn"}.get(i.risk, "c-bad"), i.risk, title="risk of the call")
         acts = (_form(action, "approved", "Approve", cls="btn primary")
                 + (_form(action, "session", "For this session") if "session" in i.decisions else "")
-                + _form(action, "rejected", "Reject", arm="Reject?", confirm=True) + peek)
+                + _form(action, "rejected", "Reject", arm="Reject?", confirm=True) + peek) if can_decide else \
+            f'<span class=hint>you can see this, not decide it</span> {peek}'
     return (f'<tr data-kind=inbox data-key="{e(i.id)}"><td class=args>{what}<td>{risk}<td>{e(i.session or "-")}<td>{e(i.owner)}'
             f'<td>{e(i.node or "-")}<td title="{e(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(i.ts)))}">{e(fmt_age(i.age))}'
             f'<td><div class=acts>{acts}</div></tr>')
@@ -66,8 +67,14 @@ def row_html(i: IB.Item) -> str:
 def make_inbox(app: FastAPI, config_path, nav_html, base_css: str, guard=None) -> None:
     @app.get("/inbox", response_class=HTMLResponse)
     def inbox_page(error: str = "", info: str = ""):
-        its = IB.items(load_config(config_path))
-        rows = "".join(row_html(i) for i in its)
+        cfg, me = load_config(config_path), fleet.acting()
+        its = IB.items(cfg)
+
+        def may(i) -> bool:      # GOV-1: no buttons for a decision the user may not make (the server refuses it anyway)
+            if i.kind == "approval":
+                return fleet.can(me, "decide", IB.proposal_state(i.session) or {"id": i.session}, cfg)
+            return IB.proposal_allowed(cfg, me, "decide", i.session) if i.kind == "proposal" else True
+        rows = "".join(row_html(i, may(i)) for i in its)
         body = ('<div class=tablewrap><table aria-label="Needs you" style="min-width:760px"><thead><tr><th>What<th>Risk<th>Session<th>Owner<th>Node'
                 f'<th>Waiting<th></tr></thead><tbody>{rows}</tbody></table></div>' if its
                 else '<div class=empty>Nothing needs you. Blocked calls, access requests and finished sessions appear here.</div>')

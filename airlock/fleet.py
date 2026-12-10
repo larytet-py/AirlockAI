@@ -146,11 +146,13 @@ def detached(sid: str) -> bool:
 #   operator  listed in fleet.users as operator         every action on every session
 #   viewer    listed in fleet.users as viewer           see and peek a session whose visibility is team or everyone
 #   stranger  anyone else                               see and peek a session whose visibility is everyone
-# `private` sessions are visible to the owner and the operators only. Actions: see peek send stop kill decide rename.
+# `private` sessions are visible to the owner and the operators only. Actions: see peek send stop kill decide rename admin.
+# `admin` is not about one session: it is the right to edit nodes, environments, source folders and other shared settings. Operators
+# only (an owner of a session is not an admin); `row` is ignored for it.
 # Without a `fleet.users`, `fleet.user_header` or `fleet.default_visibility` the console is single-user and everything is allowed.
 
 CFG: contextvars.ContextVar = contextvars.ContextVar("airlock_request_config", default=None)   # the Config of the web request, if any
-ACTIONS = ("see", "peek", "send", "stop", "kill", "decide", "rename")
+ACTIONS = ("see", "peek", "send", "stop", "kill", "decide", "rename", "admin")
 ANONYMOUS = "?"                 # a header value that is not a user name: acts as a stranger, never as the controller's own user
 START_LOCK = threading.Lock()   # makes "check the limits, then record the new session" one step (parallel starts in the UI)
 
@@ -212,6 +214,8 @@ def can(user: str, action: str, row, cfg: Config | None = None) -> bool:
         raise ValueError(f"unknown action {action!r}")
     if not restricted(cfg):
         return True
+    if action == "admin":
+        return is_operator(user, cfg)
     role = role_of(cfg, user, _field(row, "owner") or session.current_user())
     if role in ("owner", "operator"):
         return True
@@ -374,6 +378,8 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
             raw, source, reason = "working", "status", "starting"
     elif stats is not None and not (s or {}).get("running"):
         raw, reason = "stopped", "agent container is gone"
+    if raw == "stopped" and st.get("slept_at"):
+        reason = "asleep after idling; the workspace is kept"
     if not raw:
         hook = read_hook(d, now)
         approvals = list_approvals(d / "inbox")

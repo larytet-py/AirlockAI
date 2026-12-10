@@ -50,6 +50,22 @@ nodes:
 #   quotas: {bob: 5}                  # per-user override
 #   node_slots: {JohnTestApi: 4}      # concurrent sessions per node or gateway environment
 
+# Session templates (optional): what Spawn starts, see README "Templates and spawn". A spawn request can only narrow a template.
+# Required: harness, image, egress (model = model API only, mirrors = also the package mirrors). Unknown keys are refused.
+# templates:
+#   dev:
+#     description: One agent on a test node, the source folder `myapp` mounted
+#     harness: claude
+#     image: airlock-agent:latest
+#     egress: model                   # model | mirrors
+#     mounts: [myapp]                 # names of enabled Settings > Source folders (the folder name); default none
+#     budget_usd: 5                   # recorded on the session; a spawn may ask for less, never more (a hard stop is phase 2)
+#     idle_sleep_s: 3600              # an idle session is put to sleep (stopped, workspace kept) after this long
+#     remove_after_s: 86400           # and removed this long after it fell asleep
+#     mcp: []                         # MCP server ids (used from the MCP registry onwards)
+#     secrets: []                     # secret names: validated, not used yet
+#     setup: ""                       # setup script: validated, not run in phase 1
+
 integrations:
   # Import my instances: `airlock nodes import-aws` (read-only ec2:DescribeInstances, matched on USER_NAME).
   aws:

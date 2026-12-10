@@ -63,15 +63,19 @@ def tpl_text(p_or_t) -> str:
     return t if isinstance(t, str) else json.dumps(t, indent=1)
 
 
-def name_cell(name: str, action: str) -> str:
+def name_cell(name: str, action: str, editable: bool = True) -> str:
     n = e(name)
+    if not editable:
+        return f'<b>{n}</b>'
     return (f'<div class=nmwrap><b class=nm title="Click to rename" onclick="rn(this)">{n}</b>'
             f'<form method=post action="{action}" hidden><input name=new value="{n}" size=28 required autocomplete=off spellcheck=false '
             f'data-orig="{n}" pattern="{NAME_RE.pattern[1:-1]}" onkeydown="rnKey(event,this)" onblur="rnCancel(this)"></form></div>')
 
 
-def query_cell(template: str, params: dict, action: str) -> str:
+def query_cell(template: str, params: dict, action: str, editable: bool = True) -> str:
     pj = json.dumps(params) if params else ""
+    if not editable:
+        return f'<div class=edwrap><code>{e(template)}</code></div>'
     return (f'<div class=edwrap><code class=ed title="Click to edit (Ctrl+Enter saves, Esc cancels)" onclick="ed(this)">{e(template)}</code>'
             f'<form method=post action="{action}" class=edf hidden><textarea name=template rows=5 onkeydown="edKey(event,this)">{e(template)}</textarea>'
             f'<textarea name=params rows=1 placeholder="params JSON" onkeydown="edKey(event,this)">{e(pj)}</textarea>'
@@ -139,8 +143,19 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
         return known + [n for n in scoped if n not in known]
 
     # ------------------------------------------------------------------ PROD tab: proposals + recently approved
-    def card_actions(value_name: str, value: str, *, session_scope: bool, secrets: str = "", fid: str = "") -> str:
-        """One card's buttons: each posts the existing /prod/waiting/bulk with this one item and its action (UI_REFACTOR_SPEC 5.1)."""
+    def is_admin() -> bool:
+        return fleet.can(fleet.acting(), "admin", None, load_config(config_path))
+
+    def need_admin() -> None:
+        """GOV-1: approved routes and query patterns are shared settings: operators only (everyone in single-user mode)."""
+        if not is_admin():
+            raise HTTPException(403, f"{fleet.acting()} may not change shared settings (admin action: operators only)")
+
+    def card_actions(value_name: str, value: str, *, session_scope: bool, secrets: str = "", fid: str = "", allowed: bool = True) -> str:
+        """One card's buttons: each posts the existing /prod/waiting/bulk with this one item and its action (UI_REFACTOR_SPEC 5.1).
+        A user who may not decide the item (GOV-1) gets no buttons, only the reason."""
+        if not allowed:
+            return '<div class=acts><span class=hint>you can see this, not decide it</span></div>'
         return (f'<form method=post action=/prod/waiting/bulk class=acts style="flex-wrap:wrap"{f" id={fid}" if fid else ""}>'
                 f'<input type=hidden name={value_name} value="{e(value)}">{secrets}'
                 '<input name=note placeholder="note for the agent (optional)" size=22 aria-label="Note for the agent">'
@@ -190,10 +205,11 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
                         f'<span class="chip c-idle"><span class=dot></span><span class=t>new access</span></span> {fb}</div>'
                         f'<div class=args>{detail}</div>{ev}<div class=hint><i>{e(prop.task)}</i></div>'
                         f'<div class=hint>{e(prop.env)} &middot; {who} &middot; {fmt_ts(prop.created_at)}</div></div>'
-                        f'{card_actions("item", value, session_scope=False, secrets=secrets, fid=fid)}</div>')
+                        f'{card_actions("item", value, session_scope=False, secrets=secrets, fid=fid, allowed=IB.proposal_allowed(cfg, me, "decide", prop.session or ""))}</div>')
         return out
 
     def recent_html(st: PatternStore, cfg) -> str:
+        adm = is_admin()
         appr = st.approved_at()
         stats = usage.stats(st)
         pats = [p for p in st.list() if p.enabled and not p.proposed_by_agent]
@@ -205,15 +221,18 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
         rows = ""
         for p in recent:
             at, by = appr.get(p.name, (None, None))
-            rows += (f'<tr><td><input type=checkbox name=sel value="{e(p.name)}" form=rbulk><td>{name_cell(p.name, f"/prod/patterns/{e(p.name)}/rename")}'
+            box = f'<input type=checkbox name=sel value="{e(p.name)}" form=rbulk>' if adm else ""
+            rows += (f'<tr><td>{box}<td>{name_cell(p.name, f"/prod/patterns/{e(p.name)}/rename", adm)}'
                      f'<small class=lbl>{e(p.description)}</small><td>{e(p.kind)}<td>{e(", ".join(envs_of(p, cfg)))}<br><small class=lbl>route {e(p.route or "default")}</small>'
-                     f'<td>{query_cell(tpl_text(p), {k: v.model_dump(exclude_none=True) for k, v in p.params.items()}, f"/prod/patterns/{e(p.name)}/edit")}'
+                     f'<td>{query_cell(tpl_text(p), {k: v.model_dump(exclude_none=True) for k, v in p.params.items()}, f"/prod/patterns/{e(p.name)}/edit", adm)}'
                      f'<td>{fmt_ts(at)}{f"<br><small class=lbl>{e(by)}</small>" if by else ""}{stat_cells(stats.get(p.name))}</tr>')
-        return ('<form id=rbulk method=post action=/prod/patterns/bulk class=bulk><b>Selected patterns:</b><select name=action>'
+        form = ('<form id=rbulk method=post action=/prod/patterns/bulk class=bulk><b>Selected patterns:</b><select name=action>'
                 '<option value=disable>Disable<option value=enable>Enable<option value=remove>Remove<option value=export>Export YAML</select>'
                 '<button data-arm="Remove? History stays in the audit log." data-arm-if="action=remove">Apply</button>'
                 '<span class=lbl>Recently approved only; the full catalogue is in <a href=/settings/access>Settings &rsaquo; Access</a>.</span></form>'
-                f'<div class=scroll><table><tr><th><input type=checkbox onchange="selAll(this,\'sel\')" form=rbulk><th>Name<th>Kind<th>Environments<th>Query'
+                if adm else '<p class=lbl>Recently approved only; the full catalogue is in <a href=/settings/access>Settings &rsaquo; Access</a>.</p>')
+        allbox = '<input type=checkbox onchange="selAll(this,\'sel\')" form=rbulk>' if adm else ""
+        return (form + f'<div class=scroll><table><tr><th>{allbox}<th>Name<th>Kind<th>Environments<th>Query'
                 f'<th>Approved{STAT_HEAD}</tr>{rows}</table></div>')
 
     def calls_html() -> str:
@@ -228,7 +247,7 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
                     f'<span class="chip c-warn"><span class=dot></span><span class=t>{e(risk)}, agent is waiting</span></span></div>'
                     f'<div class=args>{e(json.dumps(a["args"], indent=1, default=str))}</div>'
                     f'<div class=hint>{e(a["environment"])} &middot; session {e(a["session"])} &middot; {fmt_ts(a.get("ts"))}</div></div>'
-                    f'{card_actions("call", a["session"] + ":" + a["id"], session_scope=True)}</div>')
+                    f'{card_actions("call", a["session"] + ":" + a["id"], session_scope=True, allowed=fleet.can(me, "decide", IB.proposal_state(a["session"]) or {"id": a["session"]}, cfg))}</div>')
         return out
 
     def waiting_html() -> str:
@@ -353,6 +372,7 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
 
     @app.post("/prod/patterns/{name}/edit")
     def pattern_edit(name: str, template: str = Form(...), params: str = Form(""), to: str = Form("/prod#patterns")):
+        need_admin()
         def go():
             st, cfg = store(), load_config(config_path)
             p = st.get(name)
@@ -368,6 +388,7 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
 
     @app.post("/prod/patterns/{name}/rename")
     def pattern_rename(name: str, new: str = Form(...), to: str = Form("/prod#patterns")):
+        need_admin()
         return back(lambda: store().rename(name, new.strip(), by="ui"), safe_to(to))
 
     def safe_to(to: str) -> str:
@@ -381,6 +402,8 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
         action, target_env = str(form.get("action", "")), str(form.get("env", ""))
         to = safe_to(str(form.get("to", "/prod#patterns")))
         st = store()
+        if action != "export":
+            need_admin()
         if action == "export":
             pats = [p for p in st.list() if p.name in names]
             import yaml
@@ -437,6 +460,7 @@ placeholder="query_patterns:\\n  - name: ..."></textarea><br><button>Import</but
         if kind not in A.ROUTE_KINDS:
             kind = "postgres"
         st, cfg = store(), load_config(config_path)
+        adm = is_admin()
         refresh(st)
         stats, appr = usage.stats(st), st.approved_at()
         routes = {k: r for k, r in all_routes(cfg, st).items() if r.kind == kind and (not env or r.env == env)}
@@ -477,7 +501,7 @@ placeholder="query_patterns:\\n  - name: ..."></textarea><br><button>Import</but
                 last_t = transport
             if p is None:
                 r = routes.get(k)
-                box = (f'<input type=checkbox name=route value="{e(k)}" form=abulk>' if r else "")
+                box = (f'<input type=checkbox name=route value="{e(k)}" form=abulk>' if r and adm else "")
                 desc = route_text(r) + ("" if r.enabled else ' <span class=lbl>disabled</span>') if r else '<span class=no>route not approved</span>'
                 us = stats.get(f"route:{k}")
                 use = (f' <small class=lbl>&middot; {us["calls"]} call(s), last {fmt_ts(us["last_used"])}, {us["errors"]} error(s)</small>'
@@ -486,9 +510,10 @@ placeholder="query_patterns:\\n  - name: ..."></textarea><br><button>Import</but
                 continue
             at, by = appr.get(p.name, (None, None))
             st_ = "" if p.enabled else ' <span class=lbl>disabled</span>'
-            rows += (f'<tr><td><input type=checkbox name=sel value="{e(p.name)}" form=abulk><td>{name_cell(p.name, f"/prod/patterns/{e(p.name)}/rename")}'
+            box = f'<input type=checkbox name=sel value="{e(p.name)}" form=abulk>' if adm else ""
+            rows += (f'<tr><td>{box}<td>{name_cell(p.name, f"/prod/patterns/{e(p.name)}/rename", adm)}'
                      f'<small class=lbl>{e(p.description)}</small>{st_}<br><a href="/settings/access/pattern/{quote(p.name)}">usage and history</a>'
-                     f'<td>{e(", ".join(shown_envs(p, cfg)))}<td>{query_cell(tpl_text(p), {a: b.model_dump(exclude_none=True) for a, b in p.params.items()}, f"/prod/patterns/{e(p.name)}/edit")}'
+                     f'<td>{e(", ".join(shown_envs(p, cfg)))}<td>{query_cell(tpl_text(p), {a: b.model_dump(exclude_none=True) for a, b in p.params.items()}, f"/prod/patterns/{e(p.name)}/edit", adm)}'
                      f'<td>{fmt_ts(at)}{stat_cells(stats.get(p.name))}</tr>')
         if not chunk:
             rows = f'<tr><td colspan={ncol}><span class=lbl>Nothing here yet.</span></tr>'
@@ -504,6 +529,10 @@ placeholder="query_patterns:\\n  - name: ..."></textarea><br><button>Import</but
                            s_name="selected" if sort == "name" else "", s_last="selected" if sort == "last_used" else "",
                            s_calls="selected" if sort == "calls" else "", count=f"{n_pat} pattern(s), {len(routes)} route(s)",
                            here=e(here), stat_head=STAT_HEAD, rows=rows, pager=pager, js=EDIT_JS + ARM_JS)
+        if not adm:                                                  # GOV-1: only admins change shared access
+            body = re.sub(r"<form id=abulk .*?</form>", "", body, count=1, flags=re.S)
+            body = re.sub(r"<details><summary>Import YAML</summary>.*?</details>", "", body, count=1, flags=re.S)
+            body = body.replace("<th><input type=checkbox onchange=\"selAll(this,'sel')\">", "<th>", 1)
         return HTMLResponse(body)
 
     @app.get("/settings/access/pattern/{name}", response_class=HTMLResponse)
@@ -536,6 +565,7 @@ placeholder="query_patterns:\\n  - name: ..."></textarea><br><button>Import</but
     @app.post("/settings/access/import")
     def access_import(yaml_text: str = Form("", alias="yaml")):
         import yaml
+        need_admin()
 
         def go():
             try:

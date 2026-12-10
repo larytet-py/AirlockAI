@@ -23,7 +23,7 @@ from .gwserver import token_hash
 from .patternstore import PatternStore
 from .patterns import Pattern, PatternError
 from .session import (EGRESS_IMAGE, audit_user, MODEL_API, PROXY, PROXY_SRC, SESSIONS, docker, finish_model_login, fleet_fields, list_sessions,
-                      network_create, load_state, model_login_args, save_state, stop_session)
+                      network_create, load_state, model_login_args, pick_mounts, save_state, stop_session)
 
 AGENT_IMAGE = "airlock-agent-gw:latest"
 GATEWAY_IMAGE = "airlock-gateway:latest"
@@ -78,7 +78,8 @@ def mcp_files(ws: Path) -> None:
 
 
 def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_login: bool = True, image: str = AGENT_IMAGE,
-                          gateway_image: str = GATEWAY_IMAGE, fleet: dict | None = None) -> dict:
+                          gateway_image: str = GATEWAY_IMAGE, fleet: dict | None = None,
+                          mount_names: list[str] | None = None) -> dict:
     env = environment(cfg, env_name)
     if not env.tools:
         raise ConfigError(f"environment {env.name} has no tools configured")
@@ -105,7 +106,7 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
     audit.log("controller", "session.start", mode="gateway", environment=env.name, tools=env.tool_names(), user=ff["owner"])
     try:
         store = PatternStore()  # makes sure the snapshot exists
-        st["sources"] = sources.mounts(sandbox=False)   # always read-only for gateway sessions
+        st["sources"] = pick_mounts(sources.mounts(sandbox=False), mount_names)   # always read-only for gateway sessions
         (ws / "AIRLOCK_ENV.md").write_text(instructions(env) + sources.instructions(st["sources"]))
         claude_md = ws / "CLAUDE.md"
         if not claude_md.exists():

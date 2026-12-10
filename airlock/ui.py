@@ -157,7 +157,19 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     else:
         agent = state_chip(fr)
     agent += (" " if fr.flags else "") + flag_tags(fr)
-    owner = e(fr.owner) + (f'<small class=sub>{e(fr.group)}</small>' if fr.group else "")
+    cfg0, me0 = fleet.CFG.get(), fleet.acting()
+    if fleet.can(me0, "rename", s, cfg0):         # FLT-11: the group is edited in place like the name (P1)
+        grp = edit_name(fr.group or "+ group", f"/api/fleet/sessions/{sid}/group", field="group", value=fr.group,
+                        pattern=r"[A-Za-z0-9][A-Za-z0-9_. \-]{0,63}", placeholder="group", title="Click to set the group (blank clears it)",
+                        required=False, size=14)
+        owner = e(fr.owner) + f'<small class=sub data-f=group>{grp}</small>'
+    else:
+        owner = e(fr.owner) + (f'<small class=sub data-f=group>{e(fr.group)}</small>' if fr.group else "")
+    kill = ""
+    if fleet.can(me0, "kill", s, cfg0) and status in ("running", "needs_cleanup", "stopping", "starting"):
+        kill = (f'<div data-liveonly>' + post_btn("Kill", f"/api/fleet/sessions/{sid}/kill", "confirm", "1", cls="btn danger mini",
+                                                   arm="Kill?", title="Kill switch: revoke the ssh key, close egress, stop the session",
+                                                   aria=f"Kill session {name or sid}") + '</div>')
     opens = ""
     if live and not write:
         opens = f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/peek" target=_blank rel=noopener>peek &#x2197;</a>'
@@ -177,13 +189,16 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
         items += [mi_act("Name this session", "rename"), "-"]
     if live and write:
         items.append(mi_post("Stop only", stop, "ssel", sid, show="live"))
+    if live and fleet.can(me0, "kill", s, cfg0):
+        items.append(mi_post("Kill (revoke key, close egress)", f"/api/fleet/sessions/{sid}/kill", "confirm", "1", arm="Kill session?", danger=True,
+                             show="live"))
     if not busy and write:
         items.append(mi_post("Stop & remove" if live else "Remove", rm, "ssel", sid, arm="Stop & remove?" if live else "", danger=True, key="Del",
                              extra="data-rm"))
     return (f'<tr data-kind={kind} data-key="{e(sid)}" data-sid="{e(sid)}" data-life="{e(status)}" data-live=0 data-dead={1 if dead else 0} data-state="{e(fr.state)}" '
             f'data-nodes="{e(",".join(s.get("nodes", [])))}" data-targets="{e(",".join(s.get("nodes", [])) or s.get("environment", ""))}" data-rmform=act data-rmaction="{e(rm)}">'
             f'<td>{tick}'
-            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}<td data-f=owner>{owner}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
+            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}{kill}<td data-f=owner>{owner}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
             f'<td>{kebab(name or sid) + menu(name or sid, items) if items else ""}</tr>')
 
 
@@ -217,6 +232,7 @@ def nav_html(active: str) -> str:
             f'<a class="tab ec2{" on" if active == "ec2" else ""}" href="/?tab=ec2">EC2 {badge(n_ec2)}</a>'
             f'<a class="tab prod{" on" if active == "prod" else ""}" href="/prod{"#waiting" if waiting else ""}">PROD {badge(n_prod)}{wait}</a>'
             f'<a class="tab{" on" if active == "inbox" else ""}" href="/inbox">Inbox {needs}</a>'
+            + (f'<a class="tab{" on" if active == "spawn" else ""}" href="/spawn">Spawn</a>' if fleet.can_start(user, cfg) else "") +
             f'<a class="tab{" on" if active == "settings" else ""}" href="/settings">Settings</a>'
             f'<small>{"Mode 2: gateway" if active == "prod" else "Mode 1: sandbox" if active == "ec2" else ""}</small></nav>')
 
@@ -332,6 +348,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         me = fleet.acting()
         all_sessions = fleet.visible(cfg, me, session.list_sessions())     # GOV-1: what the user may not see is absent
         sandbox = [s for s in all_sessions if s.get("mode") != "gateway"]   # production sessions live in the PROD tab only
+        adm, starter = guard.is_admin(cfg), fleet.can_start(me, cfg)       # GOV-1: controls a user cannot use are not shown
         rows = ""
         for n in cfg.nodes:
             nm = n.name
@@ -349,28 +366,31 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
             su = n.exec.user or ""
             su = (resolve_env_user(su) if "$" in su else su) or os.environ.get("USER_NAME", "")
             sshcmd = f"ssh {su}@{n.host}" if su else f"ssh {n.host}"
-            name = edit_name(nm, f"/nodes/{quote(nm)}/rename", pattern=NODE_NAME_PATTERN, placeholder="node name", size=30)
+            name = (edit_name(nm, f"/nodes/{quote(nm)}/rename", pattern=NODE_NAME_PATTERN, placeholder="node name", size=30) if adm
+                    else f"<b>{e(nm)}</b>")
             mine = [s for s in sandbox if nm in s["nodes"]]
             n_dead = sum(1 for s in mine if session_dead(s))
             n_live = len(mine) - n_dead
             count = " ".join(x for x in (f"<span><b>{n_live}</b> running</span>" if n_live else "",
                                          f"<span class=hot><b>{n_dead}</b> not running</span>" if n_dead else "") if x)
             count = f'<span class="meta row">{count}</span>' if count else "<span class=hint>&ndash;</span>"
-            items = [mi_post("Start session", "/sessions", "nodes", nm, need="up", key="s", extra="data-start"),
-                     mi_act("Rename", "rename"), mi_link("Source folders…", f"/nodes/{quote(nm)}/sources"), "-"]
-            items += [mi_post(("● " if m == n.exec.mode else "○ ") + f"exec: {m}", f"/nodes/{quote(nm)}/mode", "mode", m,
-                              role="menuitemradio", checked=m == n.exec.mode) for m in ("ssh", "ssh_sudo", "direct")]
-            if iid:
-                items += ["-", mi_post("Start instance", "/nodes/aws/start", "sel", nm, show="stopped|noec2"),
-                          mi_post("Reboot instance", "/nodes/aws/reboot", "sel", nm, show="running|noec2"),
-                          mi_post("Stop instance", "/nodes/aws/stop", "sel", nm, show="running|noec2", danger=True, arm=f"Stop {nm}?")]
-            items += ["-", mi_post("Delete from list", "/nodes/bulk-delete", "sel", nm, danger=True, arm="Delete from the list?")]
+            items = [mi_post("Start session", "/sessions", "nodes", nm, need="up", key="s", extra="data-start")] if starter else []
+            if adm:
+                items += [mi_act("Rename", "rename"), mi_link("Source folders…", f"/nodes/{quote(nm)}/sources"), "-"]
+                items += [mi_post(("● " if m == n.exec.mode else "○ ") + f"exec: {m}", f"/nodes/{quote(nm)}/mode", "mode", m,
+                                  role="menuitemradio", checked=m == n.exec.mode) for m in ("ssh", "ssh_sudo", "direct")]
+                if iid:
+                    items += ["-", mi_post("Start instance", "/nodes/aws/start", "sel", nm, show="stopped|noec2"),
+                              mi_post("Reboot instance", "/nodes/aws/reboot", "sel", nm, show="running|noec2"),
+                              mi_post("Stop instance", "/nodes/aws/stop", "sel", nm, show="running|noec2", danger=True, arm=f"Stop {nm}?")]
+                items += ["-", mi_post("Delete from list", "/nodes/bulk-delete", "sel", nm, danger=True, arm="Delete from the list?")]
+            tick = (f'<input type=checkbox class=rowsel name=sel value="{e(nm)}" form=nbulk aria-label="Select {e(nm)}">' if items else "")
             rows += (f'<tr data-kind=nodes data-key="{e(nm)}" data-node="{e(nm)}" data-iid={1 if iid else 0}>'
-                     f'<td><input type=checkbox class=rowsel name=sel value="{e(nm)}" form=nbulk aria-label="Select {e(nm)}">'
+                     f'<td>{tick}'
                      f'<td>{name}<div>{copy_pill(sshcmd)}</div><small class=sub>{sub}</small>{note}'
                      f'<td data-f=status>{chip("c-idle", "checking" + chr(0x2026))}<td data-f=load><span class=hint>&ndash;</span>'
                      f'<td><div style="display:flex;gap:.5rem">{" ".join(links)}</div><td data-f=nsess>{count}'
-                     f'<td>{kebab(nm)}{menu(nm, items)}</tr>')
+                     f'<td>{kebab(nm) + menu(nm, items) if items else ""}</tr>')
         if not rows:
             rows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No nodes yet. Add one, or import your AWS instances.</tr>'
         srows = ""
@@ -384,19 +404,21 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
                                  where=", ".join(s["nodes"]), fr=frs.get(s["id"]))
         if not srows:
             srows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No AI sessions. Tick a node that is up and click Start session.</tr>'
-        if not awsimport.available():
+        if not adm:
+            aws_link = ""
+        elif not awsimport.available():
             aws_link = '<span class=hint>Import from AWS: AWS CLI not found</span>'
         elif not awsimport.current_user():
             aws_link = '<span class=hint>Import from AWS: USER_NAME is not set in the environment of this server</span>'
         else:
             aws_link = '<a class=btn href=/aws style="text-decoration:none">Import my AWS instances</a>'
-        node_bar = bulk_bar("nodes", "node", "nodes", [
+        node_bar = bulk_bar("nodes", "node", "nodes", ([
             bar_btn("Start session", "nbulk", "/sessions", need="up", only=True, labeln="Start {n} sessions", primary=True,
-                    busy="Starting…", start=True),
+                    busy="Starting…", start=True)] if starter else []) + ([
             bar_btn("Start instance", "nbulk", "/nodes/aws/start", need="stopped|noec2", only=True),
             bar_btn("Reboot", "nbulk", "/nodes/aws/reboot", need="running|noec2", only=True),
             bar_btn("Stop instance", "nbulk", "/nodes/aws/stop", need="running|noec2", only=True, arm="Stop {n}?", danger=True),
-            bar_btn("Delete", "nbulk", "/nodes/bulk-delete", arm="Delete {n}?", danger=True)])
+            bar_btn("Delete", "nbulk", "/nodes/bulk-delete", arm="Delete {n}?", danger=True)] if adm else []))
         sess_bar = bulk_bar("sess", "session", "sessions", [
             bar_btn("Stop & remove", "sbulk", "/sessions/bulk-remove", arm="Stop {n} running & remove?", arm_need="live", danger=True),
             bar_btn("Stop only", "sbulk", "/sessions/bulk-stop", need="live", only=True),
@@ -407,7 +429,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
                            sess_hint=f"{n_run} running", prune=prune_button("/sessions/prune", sum(1 for s in sandbox if session_dead(s))),
                            node_bar=node_bar, sess_bar=sess_bar).replace("<div class=tablewrap><table id=sess", filter_bar("/?tab=ec2", who, group)
                                                                                            + "<div class=tablewrap><table id=sess", 1)
-        if not fleet.can_start(me, cfg):                                   # GOV-1: a viewer cannot add nodes either
+        if not adm:                                                        # GOV-1: only admins add nodes
             page = re.sub(r"<button type=button class=btn data-show-form=addnode.*?</button>", "", page, count=1, flags=re.S)
             page = re.sub(r"<form id=addnode .*?</form>", "", page, count=1, flags=re.S)
         return page
@@ -429,9 +451,7 @@ Anything inside a mounted folder (a <code>.env</code> file, for example) is visi
 (<code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.kube</code>, ...) are refused.</p>
 <div class=tablewrap><table aria-label="Source folders" style="min-width:560px"><thead><tr><th>Folder<th>Mounted as<th>Mode<th>Enabled<th style="text-align:right">Remove</tr></thead>
 <tbody>{src_rows}</tbody></table></div>
-<form method=post action=/settings/sources class="add inline"><input type=hidden name=action value=add><input name=path id=srcpath placeholder="~/myproject" size=36 required aria-label="Folder path">
-<button type=button class=btn onclick="pickFolder()">Browse&hellip;</button>
-<select name=mode aria-label=Mode><option value=ro>read-only<option value=rw>read-write (EC2)</select> <button class="btn primary">Add folder</button></form>
+{add_form}
 <h2>Shared host <span class=hint>what the console enforces</span></h2><p class=hint id=shared-host-notice>{shared_notice}</p>
 {quotas_box}
 <h2>Access</h2><div class=hint>Approved routes and query patterns live on their own page: <a class=lnk href=/settings/access>Access &rarr;</a></div>
@@ -467,13 +487,23 @@ function pickFolder(start){
 
     @app.get("/fs/dirs")
     def fs_dirs(path: str = "~"):
+        guard.admin()
         try:
             return sources.list_dirs(path)
         except ConfigError as ex:
             return JSONResponse({"error": str(ex)}, status_code=400)
 
-    def src_rows(node: str = "") -> str:
-        """Folder table rows (Settings tab: the default list; a node page: that node's list). Every control is one click."""
+    def add_form_html(node: str = "") -> str:
+        nd = f'<input type=hidden name=node value="{e(node)}">' if node else ""
+        return (f'<form method=post action=/settings/sources class="add inline">{nd}<input type=hidden name=action value=add>'
+                '<input name=path id=srcpath placeholder="~/myproject" size=36 required aria-label="Folder path">'
+                '<button type=button class=btn onclick="pickFolder()">Browse&hellip;</button>'
+                '<select name=mode aria-label=Mode><option value=ro>read-only<option value=rw>read-write (EC2)</select> '
+                '<button class="btn primary">Add folder</button></form>')
+
+    def src_rows(node: str = "", editable: bool = True) -> str:
+        """Folder table rows (Settings tab: the default list; a node page: that node's list). Every control is one click.
+        `editable=False` (not an admin): the same rows as text, no forms."""
         nd = f'<input type=hidden name=node value="{e(node)}">' if node else ""
         rows = ""
         for src in sources.load(node or None):
@@ -484,6 +514,10 @@ function pickFolder(start){
                     + chip("c-idle" if src.mode == "ro" else "c-warn", "read-only" if src.mode == "ro" else "read-write (EC2)", "⇄",
                            title="Click to switch to " + ("read-write (EC2 sessions only)" if other == "rw" else "read-only"),
                            attrs=f'name=mode value={other}') + '</form>')
+            if not editable:
+                rows += (f'<tr><td><code>{p}</code>{miss}<td>{"/src/" + e(src.mount_name) if src.exists else "-"}<td>{"read-only" if src.mode == "ro" else "read-write (EC2)"}'
+                         f'<td>{"yes" if src.enabled else "no"}<td></tr>')
+                continue
             rows += (f'<tr><td><a href=# title="browse from this folder" onclick="pickFolder(this.textContent);return false"><code>{p}</code></a>{miss}'
                      f'<td>{"/src/" + e(src.mount_name) if src.exists else "-"}<td>{mode}'
                      f'<td><form method=post action=/settings/sources>{nd}<input type=hidden name=action value=toggle><input type=hidden name=path value="{p}">'
@@ -500,53 +534,56 @@ function pickFolder(start){
 <p class=hint>AI sessions on this node mount these folders as <code>/src/&lt;folder name&gt;</code> (a session on several nodes mounts the folders of all of them).
 {state} Takes effect for sessions started after the change.</p>
 <div class=tablewrap><table aria-label="Source folders" style="min-width:560px"><thead><tr><th>Folder<th>Mounted as<th>Mode<th>Enabled<th style="text-align:right">Remove</tr></thead><tbody>{src_rows}</tbody></table></div>
-<form method=post action=/settings/sources class="add inline"><input type=hidden name=node value="{name}"><input type=hidden name=action value=add><input name=path id=srcpath placeholder="~/myproject" size=36 required aria-label="Folder path">
-<button type=button class=btn onclick="pickFolder()">Browse&hellip;</button>
-<select name=mode aria-label=Mode><option value=ro>read-only<option value=rw>read-write (EC2)</select> <button class="btn primary">Add folder</button></form>{reset}{picker}{kit}</main>"""
+{add_form}{reset}{picker}{kit}</main>"""
 
     @app.get("/nodes/{name}/sources", response_class=HTMLResponse)
     def node_sources(name: str, error: str = ""):
         if name not in {n.name for n in load_config(config_path).nodes}:
             raise HTTPException(404)
         custom = sources.is_custom(name)
+        adm = guard.is_admin()
         state = ("This node has its own list." if custom else
                  'This node uses the <a href=/settings>default list</a>; changing it here gives the node its own copy.')
         reset = ('<p><form method=post action=/settings/sources><input type=hidden name=node value="' + e(name) + '">'
-                 '<input type=hidden name=action value=reset><button class=btn>Use the default list again</button></form></p>') if custom else ""
+                 '<input type=hidden name=action value=reset><button class=btn>Use the default list again</button></form></p>') if custom and adm else ""
+        add_form = add_form_html(name) if adm else ""
         return NODE_SRC.format(base_css=BASE_CSS, kit_css=KIT_CSS, kit=kit_tail(), nav=nav_html("ec2"), error=e(error), name=e(name), state=state,
-                               src_rows=src_rows(name), reset=reset, picker=PICKER)
+                               src_rows=src_rows(name, adm), reset=reset, picker=PICKER if adm else "", add_form=add_form)
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(error: str = ""):
+        adm = guard.is_admin()                                           # GOV-1: only admins see the edit controls
         state, detail = claude_token_status()
         if state in ("env", "file"):
             auth_box = (f'<div class=line>{chip("c-ok", "automatic sign-in is on")} <span class=hint>({e(detail)}). New sessions start signed in.</span> '
                         + ('<form method=post action=/auth/claude-token/remove><button class="btn danger" data-arm="Remove the saved token?">'
-                           'Remove token</button></form>' if state == "file" else "") + '</div>')
+                           'Remove token</button></form>' if state == "file" and adm else "") + '</div>')
         else:
             why = f'<div style="color:var(--bad)">{e(detail)}</div>' if state == "error" else ""
             auth_box = (f'{why}<div class=line>{chip("c-idle", "off: each session asks you to log in")} '
-                        '<button type=button class=btn onclick="const f=document.getElementById(\'tokform\');f.hidden=false;f.querySelector(\'input\').focus()">'
+                        + ('<button type=button class=btn onclick="const f=document.getElementById(\'tokform\');f.hidden=false;f.querySelector(\'input\').focus()">'
                         'Paste token&hellip;</button></div>'
                         '<form id=tokform method=post action=/auth/claude-token class="add inline" hidden>'
                         '<span class=hint>Run <code>claude setup-token</code> in a terminal, sign in, and paste the token it prints:</span>'
                         '<input type=password name=token autocomplete=off required size=60 placeholder="token from claude setup-token" aria-label="Claude token">'
-                        '<button class="btn primary">Save token</button> <button type=button class=btn data-hide=tokform>Cancel</button></form>')
+                        '<button class="btn primary">Save token</button> <button type=button class=btn data-hide=tokform>Cancel</button></form>'
+                        if adm else '<span class=hint>An operator can paste a token here.</span></div>'))
         lstate, ldetail = node_login_status()
         if lstate in ("env", "memory"):
             src = ("from the USER_NAME / USER_PASSWORD variables of this server" if lstate == "env"
                    else "kept in memory only, forgotten when this server stops")
             login_box = (f'<div class=line>{chip("c-ok", "login set for user " + ldetail)} <span class=hint>({src})</span> '
-                         + ('<form method=post action=/auth/node-login/remove><button class=btn>Forget login</button></form>' if lstate == "memory" else "")
+                         + ('<form method=post action=/auth/node-login/remove><button class=btn>Forget login</button></form>' if lstate == "memory" and adm else "")
                          + '</div>')
         else:
-            login_box = ('<div class=line><button type=button class="chip c-bad" onclick="const f=document.getElementById(\'loginform\');f.hidden=false;f.querySelector(\'input\').focus()">'
+            login_box = (f'<div class=line>{chip("c-bad", "login missing: sandbox sessions cannot prepare nodes")}</div>' if not adm else
+                         '<div class=line><button type=button class="chip c-bad" onclick="const f=document.getElementById(\'loginform\');f.hidden=false;f.querySelector(\'input\').focus()">'
                          '<span class=dot></span><span class=t>login missing: sandbox sessions cannot prepare nodes</span><span class=go>set &rarr;</span></button></div>'
                          '<form id=loginform method=post action=/auth/node-login class="add inline" hidden><input name=user autocomplete=username required size=20 placeholder="user name" aria-label="User name">'
                          '<input type=password name=password autocomplete=off required size=30 placeholder="password (also the sudo password)" aria-label=Password>'
                          '<button class="btn primary">Keep in memory</button> <button type=button class=btn data-hide=loginform>Cancel</button></form>')
         return SETTINGS.format(base_css=BASE_CSS, kit_css=KIT_CSS, kit=kit_tail(), nav=nav_html("settings"), error=e(error), auth_box=auth_box,
-                               login_box=login_box, src_rows=src_rows(), picker=PICKER, shared_notice=e(SHARED_HOST_NOTICE),
+                               login_box=login_box, src_rows=src_rows(editable=adm), picker=PICKER if adm else "", add_form=add_form_html() if adm else "", shared_notice=e(SHARED_HOST_NOTICE),
                                quotas_box=quotas_html(load_config(config_path), fleet.acting()))
 
     def edit_quota(kind: str, name: str, limit: str) -> dict:
@@ -576,6 +613,7 @@ function pickFolder(start){
     @app.post("/settings/sources")
     def settings_sources(action: str = Form(...), path: str = Form(""), mode: str = Form("ro"), node: str = Form("")):
         """The default folder list, or with `node` that node's own list."""
+        guard.admin()
         nd = node or None
         if nd and nd not in {n.name for n in load_config(config_path).nodes}:
             raise HTTPException(404)
@@ -609,14 +647,17 @@ function pickFolder(start){
 
     @app.post("/auth/claude-token")
     def auth_save(token: str = Form(...)):
+        guard.admin()
         return back(lambda: save_claude_oauth_token(token), "/settings")
 
     @app.post("/auth/claude-token/remove")
     def auth_remove():
+        guard.admin()
         return back(remove_claude_oauth_token, "/settings")
 
     @app.post("/auth/node-login")
     def login_save(user: str = Form(...), password: str = Form(...)):
+        guard.admin()
         def go():
             save_node_login(user, password)
             nodeaccess.provision_async(load_config(config_path).nodes)   # own ssh key + passwordless sudo, if a ~/.ssh/*.pub exists
@@ -624,11 +665,13 @@ function pickFolder(start){
 
     @app.post("/auth/node-login/remove")
     def login_remove():
+        guard.admin()
         return back(remove_node_login, "/settings")
 
     @app.post("/nodes")
     def node_add(name: str = Form(...), host: str = Form(...), port: int = Form(22), user: str = Form(""),
                  mode: str = Form("ssh")):
+        guard.admin()
         def go():
             h = awsimport.expand_host(host, load_config(config_path))
             add_node(config_path, node_spec(name, h, port=port, user=user, mode=mode))
@@ -644,6 +687,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
 
     @app.get("/aws", response_class=HTMLResponse)
     def aws_page(error: str = ""):
+        guard.admin()
         user = awsimport.current_user()
         if not awsimport.available() or not user:
             return AWS_PAGE.format(error="AWS CLI missing, or USER_NAME not set in the server environment", user=e(user or "?"), body="", hint="")
@@ -671,6 +715,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
 
     @app.post("/aws/add")
     def aws_add(iid: list[str] = Form([])):
+        guard.admin()
         def go():
             if not iid:
                 raise ConfigError("select at least one instance")
@@ -693,11 +738,13 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
 
     @app.post("/nodes/{name}/rename")
     def node_rename(name: str, new: str = Form(...)):
+        guard.admin()
         return back(lambda: session.rename_node_checked(config_path, name, new))
 
     @app.post("/nodes/bulk-delete")
     def node_bulk_delete(sel: list[str] = Form([])):
         """Sessions on these nodes that are not doing anything are removed first, so a dead agent never pins a node."""
+        guard.admin()
         def go():
             stale = guard.stoppable([sid for sid in session.dead_sessions("sandbox") + session.dead_sessions("gateway")
                                      if set(session.load_state(sid)["nodes"]) & set(sel)])
@@ -710,6 +757,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     @app.post("/nodes/aws/{action}")
     def nodes_aws(action: str, sel: list[str] = Form([])):
         """Start, stop or reboot the EC2 instances of the checked nodes ("Selected nodes" drop list)."""
+        guard.admin()
         try:
             cfg = load_config(config_path)
             lines = awsimport.control(cfg, [cfg.node(n) for n in sel], action)
@@ -732,6 +780,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
 
     @app.post("/nodes/{name}/mode")
     def node_mode(name: str, mode: str = Form(...)):
+        guard.admin()
         return back(lambda: session.set_node_mode(config_path, name, mode))
 
     @app.get("/api/sessions/stats")
@@ -939,7 +988,9 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     from .ui_inbox import make_inbox
     from .ui_peek import make_peek
     from .ui_prod import make_prod
+    from .ui_spawn import make_spawn
     make_prod(app, config_path, nav_html, BASE_CSS, start_async, guard, as_user)
     make_inbox(app, config_path, nav_html, BASE_CSS, guard)
     make_peek(app, config_path, nav_html, BASE_CSS, guard)
+    make_spawn(app, config_path, nav_html, BASE_CSS, start_async, guard)
     return app

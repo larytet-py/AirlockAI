@@ -56,16 +56,19 @@ def test_send_posts_and_the_box_clears(app, page_for):
 
 
 @pytest.mark.req("INT-2")
-def test_send_is_refused_for_a_blocked_session(app, page_for):
+def test_send_is_disabled_for_a_blocked_session_and_the_server_still_refuses(app, page_for):
     page = page_for(app)
     visit(page, app, f"/sessions/{BLOCKED_SB}/peek", 1280, "peek-blocked")
+    page.wait_for_function("document.getElementById('sendb').disabled")       # F5: the peek response carries the state
+    assert "blocked" in page.locator("#sendb").get_attribute("title").lower()
     n = len(app.site.sends())
     page.locator("#text").fill("go on")
-    page.locator("#sendb").click()
-    page.wait_for_function("document.getElementById('msg').className==='err'")
-    assert "blocked" in page.locator("#msg").inner_text()
-    assert page.locator("#text").input_value() == "go on"             # nothing was lost
-    assert len(app.site.sends()) == n                                 # and nothing was typed into the terminal
+    page.locator("#text").press("Enter")                                      # Enter in the box does not send either
+    page.wait_for_timeout(300)
+    assert page.locator("#text").input_value() == "go on"                     # nothing was lost
+    resp = page.request.post(app.url + f"/api/fleet/sessions/{BLOCKED_SB}/send", form={"text": "x"}, headers={"origin": app.url})
+    assert resp.status == 409 and "blocked" in resp.json()["error"]           # a hand-made request is refused by the server
+    assert len(app.site.sends()) == n                                         # and nothing was typed into the terminal
 
 
 @pytest.mark.req("INT-2")

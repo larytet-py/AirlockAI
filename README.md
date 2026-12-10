@@ -287,12 +287,48 @@ fleet:
 ```
 
 - **Who acts.** The header named by `fleet.user_header` is trusted only when that key is set; a missing header falls back to the controller's OS user (or `$AIRLOCK_USER`), a malformed one acts as a stranger. The acting user is written to the audit of every state-changing action (start, stop, remove, rename, send, broadcast, approve and reject, quota edit) as `user`.
-- **Roles, per session.** The *owner* started it and may do everything on it. An *operator* (`fleet.users`) may do everything on every session. A *viewer* (`fleet.users`) may see and peek a session whose visibility is `team` or `everyone`, and nothing else; viewers cannot start sessions. Anyone else is a *stranger* and may see and peek only `everyone` sessions. `private` (the default) means only the owner and the operators see the session. The actions are `see peek send stop kill decide rename`; removing a session counts as `stop`, opening the terminal and refreshing a token as `send`.
+- **Roles, per session.** The *owner* started it and may do everything on it. An *operator* (`fleet.users`) may do everything on every session. A *viewer* (`fleet.users`) may see and peek a session whose visibility is `team` or `everyone`, and nothing else; viewers cannot start sessions. Anyone else is a *stranger* and may see and peek only `everyone` sessions. `private` (the default) means only the owner and the operators see the session. The actions are `see peek send stop kill decide rename`; removing a session counts as `stop`, opening the terminal and refreshing a token as `send`. A further action, `admin`, is not about one session: it is the right to edit nodes, environments, source folders, the Claude sign-in and node login, and approved routes and query patterns. Operators have it (and everyone in single-user mode); a session's owner does not. The controls are hidden from others and the endpoints answer 403; decision buttons (approve, reject) are likewise hidden from users who may see an item but not decide it.
 - **Refusals.** A session the user may not see is a 404 "unknown session", the same answer as for a session that does not exist, on every page, API, peek, terminal, audit page and inbox item; one the user sees but may not act on is a 403 naming the role and the action. Rows the user may not see are absent from `/`, `/prod`, `/inbox`, `GET /api/fleet`, the nav badges and the inbox. A proposal made by a session follows that session; one without a session belongs to the operators.
 - **Limits.** A start (UI, CLI, spawn) is refused when the user is at `quotas[user]` (else `max_sessions_per_user`) or a target node (or gateway environment) is at `node_slots`; the message names the limit and the holders (session id and owner; sessions the user may not see are only counted). Operators edit limits on the Settings page (Quotas) or with `POST /api/fleet/quotas` (`kind` = `user`, `node` or `default`, `name`, `limit`; an empty limit removes it); the change is written into the config file, comments kept, and audited. Others get a 403.
 - **List.** `?who=mine|all` and `?group=owner` on `/`, `/prod` and `GET /api/fleet` (the page links keep both in the URL; the API adds `by_owner`).
 
 **Shared host.** Everyone who uses this controller shares one operating-system account, one Docker daemon and the same nodes. The console enforces, for the people it knows: one user cannot fill every slot (the per-user and per-node limits), cannot read or act on another user's private session (roles and visibility), and cannot reuse another user's token (each gateway session has its own token, shown to that session only, and a session is acted on only by its owner or an operator). It does not enforce anything inside the host: anyone who can log in as the same OS user inside the host, or reach the Docker socket, can read every session's files and containers. Use separate hosts or OS accounts for people who must not see each other's work. The same notice is on the Settings page.
+
+### Templates and spawn
+
+A **template** is a named, reviewed set of session settings in the config file. **Spawn** starts 1 to 8 sessions from one, onto a node (a sandbox session) or a PROD environment (a gateway session).
+
+```yaml
+templates:
+  dev:
+    description: One agent on a test node, the source folder `myapp` mounted
+    harness: claude                 # required
+    image: airlock-agent:latest     # required: the docker image
+    egress: model                   # required: model (model API only) | mirrors (also pypi and npm)
+    mounts: [myapp]                 # names of enabled Settings > Source folders (the folder name); default none
+    budget_usd: 5                   # recorded on the session; a hard stop is phase 2
+    idle_sleep_s: 3600              # idle this long: put to sleep (stopped, workspace kept)
+    remove_after_s: 86400           # removed this long after it fell asleep
+    mcp: []                         # MCP server ids (used by the MCP registry, a later step)
+    secrets: []                     # secret names, validated and not used yet
+    setup: ""                       # setup script, validated and not run in phase 1
+```
+
+Unknown keys, a missing `harness`, `image` or `egress`, a non-positive budget or TTL are refused when the config loads (`airlock config validate` reports them with the template and key named). A config without `templates:` loads as before.
+
+- **Spawn page** (`/spawn`, the **Spawn** tab): template cards, node or environment, count (1 to 8), name, group and task. **CLI**: `airlock spawn --template T --node N [--count K] [--task ...] [--group G] [--name NAME] [--json]`. **API**: `POST /api/fleet/spawn` with `template`, `node`, `count`, `name`, `group`, `task` (form fields or a JSON object); the answer is `{"ids": [...], "requested": n, "error": ""}`, status 400 with the reason when the request is refused and 409 when a start was refused part-way (`ids` lists those that started). With a count above 1 the name gets `-1`, `-2` ... and every session joins the same group.
+- **A request can only narrow the template.** Asking for a wider `egress`, a larger `budget_usd`, a mount or MCP server the template does not list, or another `image` is refused, and so is any field the request may not set (such as a TTL): the message names the template and the setting and nothing starts. The session record gets `template`, `group`, `task`, `budget_usd`, `ttl` (`{"idle_sleep_s", "remove_s"}`), `mcp`, `harness` and the owner.
+- **Limits apply.** Sessions start one after another through the same code as a start from the tables, so the per-user and per-node limits and the acting user apply; the first refused start stops the rest and is reported with how many had started. A viewer cannot spawn (403, no form, no Spawn tab). Spawn is audited as `fleet.spawn` (and `fleet.spawn_refused`) with the user, and each session has `session.start` and `session.spawn` rows.
+
+### Idle TTL
+
+A session with a template `ttl` is put to sleep after `idle_sleep_s` in the fleet state `idle` or `done`: it is stopped like Stop (containers and networks removed, node access revoked) and its record and workspace are kept (`slept_at`, row reason "asleep after idling"), audited as `session.idle_sleep`. `remove_after_s` later it is removed (record and workspace; the audit stays), audited as `session.idle_remove`. Working, blocked and stopped-by-hand sessions are never touched, and nothing is slept when docker cannot be asked. The idle clock starts when the console first sees the session idle. It runs once a minute while `airlock ui` runs, and `airlock sweep` runs it too. There is no wake-up in this step: a slept session is read, then removed or kept.
+
+### Kill
+
+The **Kill** button (on a running row, in the row menu and on the peek page) is the kill switch: two clicks (the first arms it, `Kill?`), then, in this order, MCP tokens are revoked (a marked hook for the MCP step, `session.revoke_mcp_tokens`), the egress container is removed so the agent reaches nothing, and the session is stopped: the agent and other containers and networks go, the session's ssh key and sudo rule are revoked on every node and the key files deleted. It is audited as `session.kill` with the acting user. `POST /api/fleet/sessions/<id>/kill` needs `confirm=1` (otherwise 409 with the question) and the `kill` action; `airlock kill <session>` does the same at once. If a node cannot be reached the session stays `needs_cleanup` and the answer says so (retry, or `airlock sweep`).
+
+The **group** of a session is edited in place on its row (click the group under the owner; blank clears it): `POST /api/fleet/sessions/<id>/group` with `group` needs the `rename` action and is audited as `session.group`.
 
 ## Why not rely on the agent's own rules
 

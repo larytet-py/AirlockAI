@@ -45,6 +45,17 @@ class Guard:
             raise HTTPException(403, f"{u} may not start sessions (role viewer)")
         return u
 
+    def admin(self, cfg: Config | None = None) -> str:
+        """The acting user, who may edit shared settings (nodes, environments, source folders): the `admin` action of `fleet.can`
+        (operators; everyone in single-user mode); else 403."""
+        u = self.user()
+        if not fleet.can(u, "admin", None, cfg or self.cfg()):
+            raise HTTPException(403, f"{u} may not change shared settings (admin action: operators only)")
+        return u
+
+    def is_admin(self, cfg: Config | None = None) -> bool:
+        return fleet.can(self.user(), "admin", None, cfg or self.cfg())
+
     def operator(self, cfg: Config | None = None) -> str:
         u = self.user()
         if not fleet.is_operator(u, cfg or self.cfg()):

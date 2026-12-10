@@ -33,7 +33,8 @@ def cmd_validate(a, cfg) -> int:
                 print(f"query pattern {p.name}: {e}", file=sys.stderr)
                 return 1
     print(f"ok: {len(cfg.nodes)} nodes, {len(cfg.operations)} operations, "
-          f"{len(cfg.environments)} environments, {len(cfg.query_patterns)} query patterns")
+          f"{len(cfg.environments)} environments, {len(cfg.query_patterns)} query patterns"
+          + (f", {len(cfg.templates)} templates" if cfg.templates else ""))
     return 0
 
 
@@ -232,7 +233,36 @@ def cmd_sweep(a, cfg) -> int:
     print("retried:", session.retry_cleanup(cfg))
     for node, sids in session.sweep(cfg).items():
         print(f"{node}: removed stale {sids}")
+    idle = session.sweep_idle(cfg)                      # LIF-4: the idle TTL of template sessions
+    if idle["slept"] or idle["removed"]:
+        print(f"idle TTL: put to sleep {idle['slept'] or 'none'}; removed {idle['removed'] or 'none'}")
     return 0
+
+
+def cmd_spawn(a, cfg) -> int:
+    """Start 1 to 8 sessions from a template (docs/fleet/FLEET_SRS.md LIF-2); `--json` prints {"ids", "requested", "error"}."""
+    from . import spawn
+    req = {"template": a.template, "node": a.node, "count": a.count, "task": a.task or "", "group": a.group or "", "name": a.name or ""}
+    out = spawn.spawn(cfg, a.config, req, session.current_user())
+    if a.json:
+        print(json.dumps(out, indent=2))
+    else:
+        for sid in out["ids"]:
+            print(f"session {sid} started (template {a.template}, {a.node})")
+        if out["error"]:
+            print(f"started {len(out['ids'])} of {out['requested']}: {out['error']}", file=sys.stderr)
+    return 1 if out["error"] else 0
+
+
+def cmd_kill(a, cfg) -> int:
+    """The kill switch (LIF-5): revoke the session's ssh key, close egress, stop it. Audited as session.kill with the acting user."""
+    sid = _session_id(a.session)
+    _require(cfg, "kill", sid)
+    st = session.kill_session(cfg, sid, session.current_user())
+    print(f"session {sid}: killed ({st['status']})")
+    for p in st.get("needs_cleanup") or []:
+        print(f"  key not revoked on {p['node']}: {p['error']}. Run `airlock sweep` once it is reachable", file=sys.stderr)
+    return 1 if st.get("needs_cleanup") else 0
 
 
 def cmd_image(a, cfg) -> int:
@@ -509,6 +539,16 @@ def cmd_ui(a, cfg) -> int:
         print("Claude is not signed in: no saved token and no login on this machine, so agent sessions would start unauthorized.")
         prompt_claude_token()
     app = make_app(a.config)
+    import threading
+
+    def ttl_loop():           # LIF-4: the idle TTL needs someone to look; once a minute while the UI runs
+        while True:
+            time.sleep(60)
+            try:
+                session.sweep_idle(load_config(a.config))
+            except Exception:  # noqa: BLE001 - never let the sweeper die; the next round tries again
+                pass
+    threading.Thread(target=ttl_loop, daemon=True, name="idle-ttl").start()
     print(f"\nOpen the UI with this link (it carries a token that is new on every start; do not share it):\n"
           f"  http://127.0.0.1:{a.port}/?token={app.state.ui_token}\n")
     uvicorn.run(app, host="127.0.0.1", port=a.port, log_level="info")
@@ -594,6 +634,16 @@ def main(argv=None) -> None:
     pk.add_argument("session", help="session id or name")
     pk.add_argument("--lines", type=int, default=200, help="1 to 2000 (default 200)")
     pk.add_argument("--json", action="store_true")
+    sp = sub.add_parser("spawn", help="start 1 to 8 sessions from a template of the config")
+    sp.add_argument("--template", required=True)
+    sp.add_argument("--node", required=True, help="a node (sandbox session) or an environment (PROD gateway session)")
+    sp.add_argument("--count", type=int, default=1, help="1 to 8 (default 1)")
+    sp.add_argument("--task", help="what the sessions are for (shown in the fleet list)")
+    sp.add_argument("--group", help="a group name for the fleet list")
+    sp.add_argument("--name", help="session name (ssh host); with --count above 1 a suffix -1, -2 ... is added")
+    sp.add_argument("--json", action="store_true")
+    kl = sub.add_parser("kill", help="kill switch: revoke the session's ssh key, close egress, stop it (audited)")
+    kl.add_argument("session", help="session id or name")
     sd = sub.add_parser("send", help="type text into a session's terminal and press Enter (audited)")
     sd.add_argument("session", help="session id or name")
     sd.add_argument("text", nargs="+", help="the text (several words are joined with spaces)")
@@ -609,7 +659,8 @@ def main(argv=None) -> None:
                 "session": lambda: cmd_session(a, cfg), "auth": lambda: cmd_auth(a, cfg), "ops": lambda: cmd_ops(a, cfg), "sweep": lambda: cmd_sweep(a, cfg),
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
-                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "send": lambda: cmd_send(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
+                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "send": lambda: cmd_send(a, cfg), "spawn": lambda: cmd_spawn(a, cfg),
+                "kill": lambda: cmd_kill(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         code = 2

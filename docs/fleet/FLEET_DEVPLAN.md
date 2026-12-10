@@ -107,6 +107,8 @@ Work:
 Acceptance: a spawn request that asks for a wider egress or more budget than the template is refused; count above 8 refused; sweep behaviour under a fake clock; kill leaves no key and no container (fakes) and writes the audit record.
 Size: large.
 
+Follow-ups from F5: `env_refresh` and the per-session `kube-refresh` are not admin-gated; sleep has no wake action (add Wake to the session menu in F6 or later); budget is recorded only (hard stop is phase 2); `revoke_mcp_tokens` in kill is a stub to fill in F7; a gateway or stopped session's peek poll answers 409 and logs a browser console error (return 200 with `state` instead).
+
 ### F6. Nodes view and summary strip (NOD-1, 2, FLT-9)
 
 Goal: capacity at a glance.

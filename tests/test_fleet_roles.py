@@ -79,9 +79,10 @@ def row(owner, visibility="", sid="x1"):
 
 ALL = set(fleet.ACTIONS)
 SEE_PEEK = {"see", "peek"}
+PER_SESSION = ALL - {"admin"}          # `admin` (edit nodes, environments, source folders) is for operators only, not for a session's owner
 # role -> visibility -> the allowed actions, written out by hand from the rules in SPEC.md ("Roles and visibility")
 MATRIX = {
-    "owner":    {"private": ALL, "team": ALL, "everyone": ALL},
+    "owner":    {"private": PER_SESSION, "team": PER_SESSION, "everyone": PER_SESSION},
     "operator": {"private": ALL, "team": ALL, "everyone": ALL},
     "viewer":   {"private": set(), "team": SEE_PEEK, "everyone": SEE_PEEK},
     "stranger": {"private": set(), "team": set(), "everyone": SEE_PEEK},
