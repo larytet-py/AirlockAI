@@ -63,9 +63,13 @@ def _tmux(sid: str, *args: str):
 
 
 def _unavailable(p) -> Unavailable:
-    why = redact((p.stderr or "").strip().splitlines()[0][:160]) if (p.stderr or "").strip() else f"exit {p.returncode}"
-    return Unavailable(f"not available for this session (no tmux terminal named {session.TMUX_SESSION}; an image built before the "
-                       f"fleet console has none): {why}")
+    err = (p.stderr or "").strip()
+    why = redact(err.splitlines()[0][:160]) if err else f"exit {p.returncode}"
+    if p.returncode == 127 or "executable file not found" in err or "tmux: not found" in err or "tmux: command not found" in err:
+        return Unavailable(f"not available for this session: its image has no tmux. Rebuild it with `airlock image` and start a new "
+                           f"session ({why})")
+    return Unavailable(f"no agent is running under tmux in this session yet. Start it with \"Open claude\" (or `airlock session attach`); "
+                       f"a claude you started by hand in the shell cannot be peeked ({why})")
 
 
 def peek(sid: str, lines: int = LINES_DEFAULT, *, user: str | None = None, cfg=None) -> str:

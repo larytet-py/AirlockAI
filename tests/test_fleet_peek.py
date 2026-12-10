@@ -151,7 +151,8 @@ def test_dockerfile_installs_tmux_and_only_the_claude_command_uses_it():
     df = (ROOT / "agent-image" / "Dockerfile").read_text()
     assert re.search(r"apt-get install[^\n]*\\\n[^\n]*\btmux\b", df)
     claude = " ".join(session.CLAUDE_CMD)
-    assert "tmux new-session -A -s main" in claude and "command -v tmux" in claude
+    assert "tmux -u new-session -A -s main" in claude and "command -v tmux" in claude
+    assert "LANG=C.UTF-8" in claude and "LC_ALL=C.UTF-8" in claude         # no UTF-8 locale in the container: tmux drew box lines as "_"
     plain = " ".join(session.CLAUDE_CMD_PLAIN)
     assert "tmux" not in plain and session.CLAUDE_CMD_PLAIN[-2:] == ["claude", "--dangerously-skip-permissions"]
     # the old command is the fallback, verbatim, after the tmux branch
@@ -319,3 +320,17 @@ def test_a_hung_docker_exec_times_out_instead_of_hanging(monkeypatch):
     assert p.returncode == 124 and "timed out" in p.stderr
     with pytest.raises(RuntimeError):
         session.docker("exec", "x", "true", timeout=0.5)
+
+
+@pytest.mark.req("INT-1")
+def test_peek_says_why_there_is_no_terminal_without_blaming_the_image(env):
+    env.sess()
+    none_yet = (1, "", "error connecting to /tmp/tmux-1000/default (No such file or directory)")
+    env.docker({CAP: none_yet})
+    with pytest.raises(ConfigError) as e:
+        P.peek(SID)
+    msg = str(e.value)
+    assert "Open claude" in msg and "by hand" in msg and "image built before" not in msg      # tmux exists, nobody opened the agent
+    env.docker({CAP: (127, "", "OCI runtime exec failed: executable file not found in $PATH: tmux")})
+    with pytest.raises(ConfigError, match="no tmux.*airlock image"):
+        P.peek(SID)

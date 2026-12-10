@@ -414,10 +414,10 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
     done_at = prev.get("done_at")
     if raw != "idle":
         done_at = None
-    elif prev.get("raw") == "working":
-        done_at = now                        # working -> idle is "done" until someone looks
-    if (prev.get("raw"), prev.get("since"), prev.get("done_at")) != (raw, since, done_at):
-        _save_fs(sid, {"raw": raw, "since": since, "done_at": done_at})
+    elif prev.get("raw") == "working" and prev.get("source") != "status":
+        done_at = now                        # working -> idle is "done" until someone looks; "starting" is not work (source "status")
+    if (prev.get("raw"), prev.get("since"), prev.get("done_at"), prev.get("source")) != (raw, since, done_at, source):
+        _save_fs(sid, {"raw": raw, "since": since, "done_at": done_at, "source": source})
     state, unseen = raw, False
     if raw == "idle" and done_at and (st.get("seen") or {}).get(user, 0) < done_at:
         state, unseen, reason = "done", True, "finished and not seen yet"

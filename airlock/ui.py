@@ -283,10 +283,11 @@ term.attachCustomKeyEventHandler(e=>{{
   if(mod&&k==='c'&&(e.shiftKey||term.hasSelection())){{copySel();return false}}
   if(mod&&k==='v'){{return false}}   // let the browser paste event reach xterm (bracketed paste handled by xterm)
   return true}});
-// Claude Code turns on mouse reporting, so a plain drag would go to the app. Present every drag as Shift+drag, which xterm.js
-// always treats as "select text"; the mouse wheel is left alone.
+// When the app has turned on mouse reporting, a plain drag would go to the app: present it as Shift+drag, which xterm.js then treats
+// as "select text". Only then: with reporting off (a plain shell, or tmux, which keeps Claude's mouse requests to itself) a forced
+// Shift means "extend the selection" and a drag selects nothing. The mouse wheel is left alone.
 for(const ev of ['mousedown','mousemove','mouseup'])
-  document.getElementById('t').addEventListener(ev,e=>Object.defineProperty(e,'shiftKey',{{get:()=>true}}),true);
+  document.getElementById('t').addEventListener(ev,e=>{{const real=e.shiftKey;Object.defineProperty(e,'shiftKey',{{get:()=>real||term.modes.mouseTrackingMode!=='none'}})}},true);
 document.getElementById('t').addEventListener('mouseup',()=>setTimeout(()=>{{if(term.hasSelection())copySel()}},0));
 document.getElementById('t').addEventListener('contextmenu',e=>{{if(term.hasSelection()){{e.preventDefault();copySel()}}}});
 const ws=new WebSocket(`ws://${{location.host}}/sessions/{sid}/ws?cmd={cmd}`);ws.binaryType='arraybuffer';

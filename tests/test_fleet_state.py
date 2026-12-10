@@ -358,3 +358,19 @@ def test_a_changed_set_of_sessions_is_fetched_at_once_not_served_stale(env):
     fake_session(env.tmp, "bbbbbb22", "sandbox")
     assert session.session_stats(sizes=False, max_age=5)["bbbbbb22"]["running"]      # new session: fresh call, not the old sample
     assert fd.count("inspect") == 2
+
+
+@pytest.mark.req("FLT-5")
+def test_a_session_that_was_only_starting_is_idle_not_done(env):
+    """Starting is not work: a new session must not land in the Inbox as 'finished and not seen yet'."""
+    with FakeClock() as clock:
+        fake_session(env.tmp, "aaaaaa11", "sandbox", status="starting", started_at=time.time())
+        env.docker(up=["aaaaaa11"], cpu="0.0%")
+        assert row(env, "aaaaaa11").state == "working"           # shown as working while it starts
+        st = session.load_state("aaaaaa11")
+        st["status"] = "running"
+        session.save_state(st)
+        clock.advance(30)
+        r = row(env, "aaaaaa11")
+        assert (r.state, r.unseen) == ("idle", False)
+        assert fleet.summary(fleet.collect(env.cfg))["unseen"] == 0

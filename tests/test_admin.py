@@ -674,3 +674,15 @@ def test_deleting_a_node_clears_its_dead_sessions_first(cfgfile, tmp_path, monke
     c.post("/nodes/bulk-delete", data={"sel": ["JohnTestApi"]})
     assert "JohnTestApi" not in [n.name for n in C.load_config(cfgfile).nodes]
     assert session.list_sessions() == []
+
+
+def test_terminal_page_forces_shift_only_while_the_app_reports_the_mouse(cfgfile, tmp_path):
+    """A forced Shift makes xterm.js extend a selection that does not exist, so with mouse reporting off (a plain shell, or tmux in
+    front of Claude) a drag selected nothing and nothing could be copied. Shift is forced only while reporting is on."""
+    from starlette.testclient import TestClient
+
+    import airlock.ui as ui
+    fake_session("aaaaaa11", "running", tmp=tmp_path)
+    page = TestClient(ui.make_app(str(cfgfile)), base_url="http://127.0.0.1:8800").get("/sessions/aaaaaa11/term").text
+    assert "get:()=>real||term.modes.mouseTrackingMode!=='none'" in page
+    assert "get:()=>true" not in page

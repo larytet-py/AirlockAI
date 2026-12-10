@@ -45,10 +45,11 @@ CLAUDE_CMD_PLAIN = ["bash", "-c", _CLAUDE_SCRIPT, *CLAUDE_ARGS]
 TMUX_SESSION = "main"
 # The harness runs inside a tmux session named `main` so it survives a closed browser tab and can be peeked at and typed into
 # (docs/fleet/FLEET_SRS.md INT-1). `-A` attaches to the running session or creates it. Probe `command -v tmux` inside the exec:
-# without tmux in the image the old command runs unchanged. The inner command gets the same arguments through "$@".
+# without tmux in the image the old command runs unchanged. `tmux -u` plus a UTF-8 locale: the container has none (POSIX), and tmux then
+# draws the TUI's box lines as `_`. The inner command gets the same arguments through "$@".
 CLAUDE_CMD = ["bash", "-c",
               'if command -v tmux >/dev/null 2>&1; then '
-              f'exec tmux new-session -A -s {TMUX_SESSION} bash -c {shlex.quote(_CLAUDE_SCRIPT)} "$0" "$@"; fi; ' + _CLAUDE_SCRIPT,
+              f'exec env LANG=C.UTF-8 LC_ALL=C.UTF-8 tmux -u new-session -A -s {TMUX_SESSION} bash -c {shlex.quote(_CLAUDE_SCRIPT)} "$0" "$@"; fi; ' + _CLAUDE_SCRIPT,
               *CLAUDE_ARGS]
 
 
