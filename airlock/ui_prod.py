@@ -13,7 +13,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from . import envs as E
-from . import gwsession, kubecreds, session
+from . import fleet, gwsession, kubecreds, session
 from .audit import Audit
 from .config import (HOME, ConfigError, claude_token_status, load_config, parse_kv, remove_claude_oauth_token,
                      save_claude_oauth_token)
@@ -48,7 +48,7 @@ gateway container. Mutating tools are off unless you set <code>approve_writes</c
 <h2>AI sessions <span class=hint>{sess_hint}</span> {prune} <span id=stamp class=hint></span></h2>
 <form id=psbulk method=post hidden></form>
 <div class=tablewrap><table id=sess aria-label="PROD sessions" style="min-width:820px"><thead><tr><th style="width:2rem"><input type=checkbox class=selall data-for=psess aria-label="Select all PROD sessions">
-<th>Session<th>Agent<th>MCP tool calls<th>Cluster<th style="width:2.5rem"></tr></thead><tbody>{sessions}</tbody></table></div>
+<th>Session<th>Agent<th>Owner<th>MCP tool calls<th>Cluster<th style="width:2.5rem"></tr></thead><tbody>{sessions}</tbody></table></div>
 <h2 id=patterns-h>Query patterns <small class=lbl>(recently approved; the only queries the agent can run)</small></h2>
 <div id=pwrap>{patterns}</div>
 {env_bar}{sess_bar}{kit}
@@ -202,6 +202,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
 
     def session_rows() -> str:
         out = ""
+        frs = {r.id: r for r in fleet.collect(load_config(config_path))}
         for s in session.list_sessions():
             if s.get("mode") != "gateway":
                 continue
@@ -220,8 +221,8 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
                 kube += post_btn("↻ refresh token", f"/prod/sessions/{sid}/kube-refresh", "x", "1", cls="btn mini",
                                  title="get a new token on this machine (may open the browser to sign in)")
             out += session_row(s, kind="psess", form="psbulk", rm="/prod/sessions/bulk-remove", stop="/prod/sessions/bulk-stop",
-                               metrics=metrics, where=s.get("environment", ""), extra=kube)
-        return out or '<tr><td colspan=6 class=hint style="text-align:center;padding:1rem">No PROD sessions. Tick a cluster and click Start session.</tr>'
+                               metrics=metrics, where=s.get("environment", ""), extra=kube, fr=frs.get(sid))
+        return out or '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No PROD sessions. Tick a cluster and click Start session.</tr>'
 
     # ------------------------------------------------------------------ pages
     @app.get("/prod", response_class=HTMLResponse)

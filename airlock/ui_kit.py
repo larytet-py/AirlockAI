@@ -226,17 +226,15 @@ function idle(){const a=document.activeElement;
     !(a&&a.closest&&a.closest('input:not([type=checkbox]),textarea,select'))&&!$$('form.inline:not([hidden]),.nmwrap form:not([hidden])').length}
 function freshReload(){location.replace(location.pathname+(location.pathname==='/'?'?tab=ec2':''))}
 
-// Session rows (both tabs): live agent chip, ✕ needs two clicks only while running, "Remove N not running", start progress.
+// Session rows (both tabs): the state chip is rendered by the server from the /api/fleet data; this keeps liveness (data-live, data-dead,
+// cpu/mem) current and reloads the page, once nothing is being edited, when a session's status or fleet state changed.
 const fmtSecs=s=>s<90?s+'s':Math.floor(s/60)+'m '+(s%60)+'s';
-function sessionTick(d){let dead=0,reload=false;
+function sessionTick(d,fl){let dead=0,reload=false;
   for(const row of $$('tr[data-kind=sess],tr[data-kind=psess]')){const s=d[row.dataset.key];const life=row.dataset.life;
     if(s&&s.status&&s.status!==life)reload=true;
-    if(life==='running'){const live=!!(s&&s.running),cell=row.querySelector('[data-f=agent]');
+    if(fl&&fl[row.dataset.key]&&fl[row.dataset.key].state!==row.dataset.state)reload=true;
+    if(life==='running'){const live=!!(s&&s.running);
       row.dataset.live=live?'1':'0';row.dataset.dead=live?'0':'1';
-      if(cell){cell.textContent='';
-        if(live)cell.append(chipEl('c-ok','running'));
-        else{const b=chipEl('c-bad','NOT RUNNING','✕ remove');b.setAttribute('form',row.dataset.rmform);b.setAttribute('formaction',row.dataset.rmaction);
-          b.name='ssel';b.value=row.dataset.key;b.title='The agent container is gone. Click to remove the session.';cell.append(b)}}
       const rm=row.querySelector('button[data-rm]');if(rm){if(live)rm.dataset.arm='Stop & remove?';else{disarm(rm);delete rm.dataset.arm}}
       for(const x of $$('[data-liveonly]',row))x.hidden=!live;
       if(s)for(const f of ['cpu','mem','workspace']){const c=row.querySelector(`[data-f=${f}]`);if(c)c.textContent=live?s[f]:'-'}}
@@ -249,7 +247,9 @@ function sessionTick(d){let dead=0,reload=false;
   if(reload&&idle())freshReload();
   const st=$('#stamp');if(st)st.textContent='updated '+new Date().toLocaleTimeString()}
 setInterval(()=>{for(const c of $$('[data-starting]')){const s=Math.max(0,Math.round(Date.now()/1000-Number(c.dataset.starting)));const t=c.querySelector('.t');if(t)t.textContent='starting… '+fmtSecs(s)}},1000);
-async function sessionPoll(){try{const r=await fetch('/api/sessions/stats');if(r.ok)sessionTick(await r.json())}catch(e){}}
+async function sessionPoll(){try{const r=await fetch('/api/sessions/stats');if(!r.ok)return;let fl={};
+  try{const f=await fetch('/api/fleet');if(f.ok)for(const x of (await f.json()).rows)fl[x.id]=x}catch(e){}
+  sessionTick(await r.json(),fl)}catch(e){}}
 if($('tr[data-kind=sess],tr[data-kind=psess]')){sessionPoll();setInterval(sessionPoll,5000)}
 syncBars();
 """

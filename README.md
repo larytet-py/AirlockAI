@@ -231,6 +231,22 @@ Link patterns: `defaults.links` turns the EC2 name into the links shown in each 
 
 Everything (nodes, operations, environments, query patterns, execution modes) lives in one YAML or JSON file that you can share and commit. It holds no secrets: logins come from the `USER_NAME` and `USER_PASSWORD` environment variables and other references.
 
+### Fleet state
+
+Every session, in both modes, has one agent state, shown as a chip in the EC2 and PROD session tables (the reason is the tooltip), with the owner in its own column:
+
+| State | Meaning |
+|---|---|
+| `blocked` | a human decision is pending (a gateway approval, or the agent hook says so) |
+| `working` | the agent is doing something |
+| `done` | it was working and is now idle, and you have not looked yet (`mark seen` is per user) |
+| `idle` | waiting for input |
+| `stopped` | stopped, in error, stuck in cleanup, or the agent container is gone |
+
+The state comes from, in this order: the status of the record; the hook file `<session dir>/agent-state.json` (`{"state": "working|idle|blocked", "ts": <epoch seconds>, "detail": "..."}`, ignored when older than 10 minutes or unreadable); the session's pending gateway approvals; then a heuristic from container CPU and the last audit event. A heuristic never reports `blocked`. A `working` session with no audit event or hook report for `fleet.stuck_after_s` (default 900) is tagged `stuck`; a `detached` tag is reserved for a later step and is not set yet.
+
+`airlock fleet [--json]` and `GET /api/fleet` (same UI token and Origin rules as every page) return the same rows and a summary. The state is rebuilt from the session files plus one `docker inspect` and one `docker stats`, so it survives a controller restart. New sessions record `owner` (`$AIRLOCK_USER`, else the OS user), `group`, `template`, `parent`, `mcp`, `budget_usd`, `ttl` and `seen`; older sessions show the controller user as owner.
+
 ## Why not rely on the agent's own rules
 
 Permission modes, hooks and CLAUDE.md are part of the agent harness and can be bypassed by a bug, an update or a prompt injection. AirlockAI enforces limits at the network and container boundary, below any harness, so the same policy holds for every agent.

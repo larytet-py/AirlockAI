@@ -5,6 +5,7 @@ import pytest
 
 from airlock import config as C
 from airlock import session
+from fleet_helpers import FakeDocker
 
 BASE = """# my nodes
 version: 1
@@ -463,12 +464,13 @@ def test_session_table_columns_and_row_actions(cfgfile, tmp_path, monkeypatch):
     import airlock.ui as ui
     from airlock import nodestats
     monkeypatch.setattr(nodestats, "collect", lambda nodes: {})
+    monkeypatch.setattr(session, "docker", FakeDocker({("inspect",): "/air-agent-bbbbbb22 true\n", ("stats",): "air-agent-bbbbbb22|1.0%|10MiB / 1GiB\n"}))   # the page now knows the container is up (fleet F1)
     fake_session("bbbbbb22", "running", tmp=tmp_path, ssh=True)
     fake_session("cccccc33", "stopped", tmp=tmp_path, ssh=True)
     page = TestClient(ui.make_app(str(cfgfile)), base_url="http://127.0.0.1:8800").get("/").text
     head = re.search(r'<table id=sess[^>]*><thead><tr>(.*?)</tr>', page, re.S).group(1)
     cols = [re.sub(r"<[^>]+>", "", c).strip() for c in head.split("<th")[1:]]
-    assert [c.split(">")[-1] for c in cols] == ["", "Session", "Agent", "CPU &middot; memory &middot; workspace", "Node", ""]   # no "Open · remove" column
+    assert [c.split(">")[-1] for c in cols] == ["", "Session", "Agent", "Owner", "CPU &middot; memory &middot; workspace", "Node", ""]   # no "Open · remove" column; Owner added by fleet F1
     live = re.search(r'<tr data-kind=sess data-key="bbbbbb22".*?</tr>', page, re.S).group(0)
     assert "ssh -F " in live and "bbbbbb22</span>" in live and "claude &#x2197;" in live and 'data-arm="Stop &amp; remove?"' in live
     dead = re.search(r'<tr data-kind=sess data-key="cccccc33".*?</tr>', page, re.S).group(0)
@@ -528,6 +530,7 @@ def test_terminal_links_open_in_a_new_tab_and_tabs_are_titled(cfgfile, tmp_path,
     import airlock.ui as ui
     from airlock import nodestats
     monkeypatch.setattr(nodestats, "collect", lambda nodes: {})
+    monkeypatch.setattr(session, "docker", FakeDocker({("inspect",): "/air-agent-bbbbbb22 true\n", ("stats",): "air-agent-bbbbbb22|1.0%|10MiB / 1GiB\n"}))   # the page now knows the container is up (fleet F1)
     fake_session("bbbbbb22", "running", tmp=tmp_path)
     c = TestClient(ui.make_app(str(cfgfile)), base_url="http://127.0.0.1:8800")
     page = c.get("/").text

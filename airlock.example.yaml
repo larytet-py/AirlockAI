@@ -36,6 +36,10 @@ nodes:
     urls:                                      # explicit links override a pattern with the same name
       grafana: "https://grafana-{instance_id}.dev.example.com/"
 
+# Fleet console (optional): how a session's state is judged, see README "Fleet state".
+# fleet:
+#   stuck_after_s: 900     # a working session silent this long is tagged "stuck"
+
 integrations:
   # Import my instances: `airlock nodes import-aws` (read-only ec2:DescribeInstances, matched on USER_NAME).
   aws:

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
 HOME = Path(os.environ.get("AIRLOCK_HOME", Path.home() / ".airlock"))
 REF_RE = re.compile(r"^(\$\{[A-Z_][A-Z0-9_]*\}|secret:[\w.-]+)$")
@@ -113,6 +113,18 @@ class Config(Strict):
     environments: list[dict[str, Any]] = []
     query_patterns: list[dict[str, Any]] = []
     integrations: dict[str, Any] = {}
+    fleet: dict[str, Any] = {}      # optional: stuck_after_s (seconds a working session may be silent before it is flagged stuck)
+
+    @field_validator("fleet")
+    @classmethod
+    def _check_fleet(cls, v):
+        bad = set(v) - {"stuck_after_s"}
+        if bad:
+            raise ValueError(f"fleet: unknown key(s) {', '.join(sorted(bad))}")
+        n = v.get("stuck_after_s")
+        if n is not None and (isinstance(n, bool) or not isinstance(n, (int, float)) or n <= 0):
+            raise ValueError("fleet.stuck_after_s must be a positive number of seconds")
+        return v
 
     def node(self, name: str) -> Node:
         for n in self.nodes:

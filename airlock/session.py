@@ -143,7 +143,31 @@ def save_state(st: dict) -> None:
 
 
 def list_sessions() -> list[dict]:
-    return [json.loads(p.read_text()) for p in sorted(SESSIONS.glob("*/session.json"))] if SESSIONS.exists() else []
+    out = []
+    for p in sorted(SESSIONS.glob("*/session.json")) if SESSIONS.exists() else []:
+        try:
+            out.append(json.loads(p.read_text()))
+        except (OSError, ValueError):
+            continue   # a half-written or damaged record must not hide the other sessions
+    return out
+
+
+def current_user() -> str:
+    """The acting user: $AIRLOCK_USER, else the OS user."""
+    import getpass
+    if u := os.environ.get("AIRLOCK_USER", "").strip():
+        return u
+    try:
+        return getpass.getuser()
+    except Exception:   # noqa: BLE001 - no passwd entry in a minimal container
+        return "unknown"
+
+
+def fleet_fields(owner: str | None = None, group: str = "", template: str = "", parent: str | None = None,
+                 mcp: list[str] | None = None, budget_usd: float | None = None, ttl: dict | None = None) -> dict:
+    """Optional fleet fields of the session state (docs/fleet/FLEET_SRS.md section 7), set at start. Old records lack them."""
+    return {"owner": owner or current_user(), "group": group, "template": template, "parent": parent, "mcp": list(mcp or []),
+            "budget_usd": budget_usd, "ttl": ttl, "seen": {}}
 
 
 def live_ids() -> set[str]:
@@ -272,7 +296,7 @@ def finish_model_login(ag: str, d: Path, token: str | None) -> None:
 
 
 def start_session(cfg: Config, node_names: list[str], *, model_login: bool = True, mirrors: bool = False,
-                  image: str = IMAGE, ttl: str | None = None) -> dict:
+                  image: str = IMAGE, ttl: str | None = None, fleet: dict | None = None) -> dict:
     nodes = [cfg.node(n) for n in node_names]
     if not nodes:
         raise ConfigError("a session needs at least one node")
@@ -285,6 +309,7 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
     audit = Audit(sid)
     st = {"id": sid, "status": "starting", "mode": "sandbox", "nodes": node_names, "image": image,
           "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],
+          **fleet_fields(**(fleet or {})),
           # snapshot (references only, no secrets): lets stop revoke access even if the node vanished from the config
           "node_specs": {n.name: n.model_dump(mode="json", exclude_none=True) for n in nodes}}
     save_state(st)
@@ -586,7 +611,7 @@ def dir_size(path: str) -> int:
     return total
 
 
-def session_stats() -> dict[str, dict]:
+def session_stats(sizes: bool = True) -> dict[str, dict]:
     """Live view per session: are the containers actually up, CPU and memory of the agent, workspace disk use.
 
     One `docker inspect` and one `docker stats` call for all sessions, so it stays cheap enough to poll."""
@@ -613,7 +638,7 @@ def session_stats() -> dict[str, dict]:
         ws = s.get("workspace")
         out[sid] = {"status": s["status"], "running": agent_up, "egress_up": f"air-egress-{sid}" in up,
                     "cpu": cpu or "-", "mem": mem or "-",
-                    "workspace": human_bytes(dir_size(ws)) if ws and os.path.isdir(ws) else "-"}
+                    "workspace": human_bytes(dir_size(ws)) if sizes and ws and os.path.isdir(ws) else "-"}
     return out
 
 

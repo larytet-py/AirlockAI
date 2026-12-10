@@ -1,0 +1,270 @@
+"""Fleet state model (docs/fleet/FLEET_SRS.md FLT-1..7, 11, LIF-11): one place that says what state each session is in, and why.
+
+State derivation order (first match wins):
+  1. status stopped / error / needs_cleanup / stopping, or the agent container is gone  -> `stopped`
+  2. a fresh hook state file `<session dir>/agent-state.json`                        -> working | idle | blocked, source `hook`
+  3. pending approvals in the session's gateway inbox                                -> `blocked`, source `gateway`
+  4. heuristic from container CPU and the last audit event                           -> working | idle, source `heuristic`
+`done` is a transition, not a source: a session that was `working` and is now `idle` is `done` until `mark_seen(user)`.
+
+`collect()` works from the state files plus one `docker inspect` and one `docker stats` call (`session.session_stats`), so a
+restarted controller finds every session again (LIF-11). It writes one small file per session (`fleet-state.json`) only when
+the state changed, to remember the previous state across restarts."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from . import audit as audit_mod
+from . import session
+from .config import Config, ConfigError, redact
+from .gateway import list_approvals
+
+STATES = ("blocked", "working", "done", "idle", "stopped")
+HOOK_FILE = "agent-state.json"
+FLEET_FILE = "fleet-state.json"
+HOOK_MAX_AGE_S = 600           # an older hook report is ignored (the agent may have died without writing "idle")
+STUCK_AFTER_S = 900            # default for fleet.stuck_after_s
+HEURISTIC_CPU = 5.0            # percent of one core; at or above it the agent is taken to be working
+HEURISTIC_ACTIVE_S = 30        # a last audit event younger than this counts as working
+START_STALE_S = 600            # a session "starting" for longer than this never finished starting
+GROUP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\- ]{0,63}$")
+DEAD_STATUS = ("stopped", "error", "needs_cleanup", "stopping")
+
+
+@dataclass
+class SessionRow:
+    id: str
+    mode: str                      # sandbox | gateway
+    status: str                    # the raw status of the session record
+    state: str                     # one of STATES
+    state_source: str              # hook | gateway | heuristic | status
+    reason: str                    # human-readable why
+    since: float | None = None     # when the underlying state last changed
+    unseen: bool = False           # done and not yet seen by the asking user
+    flags: list[str] = field(default_factory=list)    # stuck, detached, error
+    owner: str = ""
+    group: str = ""
+    template: str = ""
+    parent: str | None = None
+    name: str = ""
+    nodes: list[str] = field(default_factory=list)    # sandbox: nodes; gateway: the environment
+    task: str = ""
+    harness: str = "claude"
+    mcp: list[str] = field(default_factory=list)
+    budget: float | None = None
+    spend: float | None = None     # None means n/a (the harness reports no cost)
+    ctx: float | None = None       # context used, percent; None means n/a
+
+    def to_json(self) -> dict:
+        return asdict(self)
+
+
+# ------------------------------------------------------------------ pure derivation
+
+def heuristic(cpu: float | None, last_event_age: float | None) -> tuple[str, str]:
+    """working or idle from container CPU (percent) and the age (s) of the last audit event. Never `blocked` (FLT-4)."""
+    if cpu is not None and cpu >= HEURISTIC_CPU:
+        return "working", f"container CPU {cpu:.0f}%"
+    if last_event_age is not None and last_event_age < HEURISTIC_ACTIVE_S:
+        return "working", f"audit event {last_event_age:.0f}s ago"
+    return "idle", "no CPU use and no recent audit event"
+
+
+def read_hook(d: Path, now: float) -> dict | None:
+    """The hook-reported state, or None when the file is missing, corrupt, malformed or older than 10 minutes."""
+    try:
+        h = json.loads((d / HOOK_FILE).read_text())
+        ts = h["ts"]
+        if h["state"] not in ("working", "idle", "blocked") or isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            return None
+        if now - ts > HOOK_MAX_AGE_S:
+            return None
+        return {"state": h["state"], "ts": float(ts), "detail": str(h.get("detail") or "")[:200]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def last_audit_ts(sid: str) -> float | None:
+    """Time of the newest audit record of the session (reads only the end of the file)."""
+    p = audit_mod.HOME / "audit" / f"{sid}.jsonl"
+    try:
+        with p.open("rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 8192))
+            lines = f.read().decode(errors="replace").splitlines()
+        for ln in reversed(lines):
+            try:
+                return float(json.loads(ln)["ts"])
+            except (ValueError, KeyError, TypeError):
+                continue                      # a cut first line or a damaged one
+        return p.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _cpu(s: str | None) -> float | None:
+    try:
+        return float(str(s).strip().rstrip("%"))
+    except ValueError:
+        return None
+
+
+def stuck_after_s(cfg: Config | None) -> float:
+    v = ((getattr(cfg, "fleet", None) or {}).get("stuck_after_s"))
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else float(STUCK_AFTER_S)
+
+
+def detached(st: dict) -> bool:
+    """FLT-7: a live agent container with no attached client. Detected from tmux in step F3; until then always False."""
+    return False
+
+
+# ------------------------------------------------------------------ per-session files
+
+def _fs_path(sid: str) -> Path:
+    return session.SESSIONS / sid / FLEET_FILE
+
+
+def _load_fs(sid: str) -> dict:
+    try:
+        v = json.loads(_fs_path(sid).read_text())
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_fs(sid: str, v: dict) -> None:
+    try:
+        _fs_path(sid).write_text(json.dumps(v))
+    except OSError:
+        pass                                 # the record is an optimisation of the view, never a reason to fail
+
+
+def mark_seen(sid: str, user: str) -> None:
+    """FLT-5: `user` has seen the session, so a `done` state shows as `idle` for that user (per-user, kept in session.json)."""
+    user = (user or "").strip()
+    if not user:
+        raise ConfigError("a user is needed to mark a session seen")
+    st = session.load_state(sid)
+    st.setdefault("seen", {})[user] = time.time()
+    session.save_state(st)
+
+
+def set_group(sid: str, group: str) -> None:
+    """FLT-11: a group is created by naming it; blank clears it."""
+    group = (group or "").strip()
+    if group and not GROUP_RE.match(group):
+        raise ConfigError("group: 1 to 64 letters, digits, space, dot, dash or underscore")
+    st = session.load_state(sid)
+    if group:
+        st["group"] = group
+    else:
+        st.pop("group", None)
+    session.save_state(st)
+
+
+# ------------------------------------------------------------------ collection
+
+def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: float) -> SessionRow:
+    sid, status, mode = st["id"], st.get("status", ""), st.get("mode", "sandbox")
+    d = session.SESSIONS / sid
+    s = (stats or {}).get(sid)
+    hook = None
+    raw, source, reason = "", "status", ""
+    if status in DEAD_STATUS:
+        raw, reason = "stopped", {"needs_cleanup": "cleanup pending on a node", "stopping": "stopping"}.get(status, status)
+    elif status == "starting":
+        if now - st.get("started_at", now) > START_STALE_S:
+            raw, reason = "stopped", "start did not finish"
+        else:
+            raw, source, reason = "working", "status", "starting"
+    elif stats is not None and not (s or {}).get("running"):
+        raw, reason = "stopped", "agent container is gone"
+    if not raw:
+        hook = read_hook(d, now)
+        approvals = list_approvals(d / "inbox")
+        if hook:
+            raw, source, reason = hook["state"], "hook", hook["detail"] or f"reported by the agent hook ({hook['state']})"
+        elif approvals:
+            more = f" (+{len(approvals) - 1} more)" if len(approvals) > 1 else ""
+            raw, source, reason = "blocked", "gateway", f"waiting for approval: {approvals[0].get('tool', '?')}{more}"
+        else:
+            ev = last_audit_ts(sid)
+            raw, reason = heuristic(_cpu((s or {}).get("cpu")), None if ev is None else now - ev)
+            source = "heuristic"
+    prev = _load_fs(sid)
+    since = prev.get("since") if prev.get("raw") == raw else None
+    if since is None:
+        since = st.get("ended_at") if raw == "stopped" and st.get("ended_at") else now
+    done_at = prev.get("done_at")
+    if raw != "idle":
+        done_at = None
+    elif prev.get("raw") == "working":
+        done_at = now                        # working -> idle is "done" until someone looks
+    if (prev.get("raw"), prev.get("since"), prev.get("done_at")) != (raw, since, done_at):
+        _save_fs(sid, {"raw": raw, "since": since, "done_at": done_at})
+    state, unseen = raw, False
+    if raw == "idle" and done_at and (st.get("seen") or {}).get(user, 0) < done_at:
+        state, unseen, reason = "done", True, "finished and not seen yet"
+    flags = []
+    if raw == "working" and status == "running":
+        last = max([t for t in ((hook or {}).get("ts"), last_audit_ts(sid)) if t] or [st.get("started_at") or now])
+        if now - last > stuck_after:
+            flags.append("stuck")
+            reason += f"; stuck: no output or audit event for {int(now - last)}s"
+    if status == "running" and raw != "stopped" and detached(st):
+        flags.append("detached")
+    nodes = list(st.get("nodes") or []) or ([st["environment"]] if st.get("environment") else [])
+    num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None   # noqa: E731
+    return SessionRow(
+        id=sid, mode=mode, status=status, state=state, state_source=source, reason=redact(reason), since=since, unseen=unseen,
+        flags=flags, owner=redact(str(st.get("owner") or session.current_user())), group=redact(str(st.get("group") or "")),
+        template=redact(str(st.get("template") or "")), parent=st.get("parent") or None, name=redact(str(st.get("name") or "")),
+        nodes=[redact(str(n)) for n in nodes], task=redact(str(st.get("task") or "")), harness=redact(str(st.get("harness") or "claude")),
+        mcp=[redact(str(m)) for m in (st.get("mcp") or [])], budget=num(st.get("budget_usd")), spend=num(st.get("spend_usd")),
+        ctx=num(st.get("ctx")))
+
+
+def collect(cfg: Config | None = None, user: str | None = None) -> list[SessionRow]:
+    """Every session, both modes. One `docker inspect` and one `docker stats` for all of them. A failing docker call or a session
+    that cannot be read degrades that row (flag `error`), never the whole list."""
+    now, user = time.time(), user or session.current_user()
+    stuck = stuck_after_s(cfg)
+    try:
+        stats: dict | None = session.session_stats(sizes=False)
+    except Exception:                         # noqa: BLE001 - docker missing or broken: container facts are unknown, not "gone"
+        stats = None
+    rows = []
+    for st in session.list_sessions():
+        try:
+            rows.append(_row(st, now=now, user=user, stats=stats, stuck_after=stuck))
+        except Exception as e:                # noqa: BLE001 - one bad session must not take the list down
+            rows.append(SessionRow(id=str(st.get("id", "?")), mode=st.get("mode", "sandbox"), status=str(st.get("status", "")),
+                                   state="stopped", state_source="status", reason=redact(f"state unavailable: {e}"[:200]),
+                                   flags=["error"], owner=redact(str(st.get("owner") or ""))))
+    return rows
+
+
+def collect_one(st: dict, user: str | None = None, cfg: Config | None = None) -> SessionRow:
+    """The row of one session record without any docker call (container facts unknown): for rendering a single row."""
+    return _row(st, now=time.time(), user=user or session.current_user(), stats=None, stuck_after=stuck_after_s(cfg))
+
+
+def summary(rows: list[SessionRow]) -> dict:
+    """Counts per state (all five always present), stuck, detached and unseen."""
+    by_state = {s: 0 for s in STATES}
+    for r in rows:
+        by_state[r.state] = by_state.get(r.state, 0) + 1
+    return {"total": len(rows), "by_state": by_state, "stuck": sum("stuck" in r.flags for r in rows),
+            "detached": sum("detached" in r.flags for r in rows), "unseen": sum(r.unseen for r in rows),
+            "groups": sorted({r.group for r in rows if r.group})}
+
+
+def snapshot(cfg: Config | None = None, user: str | None = None) -> dict:
+    """What `GET /api/fleet` and `airlock fleet --json` return."""
+    rows = collect(cfg, user)
+    return {"rows": [r.to_json() for r in rows], "summary": summary(rows)}

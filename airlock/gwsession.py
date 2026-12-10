@@ -22,8 +22,8 @@ from .gateway import decide_approval, list_approvals
 from .gwserver import token_hash
 from .patternstore import PatternStore
 from .patterns import Pattern, PatternError
-from .session import (EGRESS_IMAGE, MODEL_API, PROXY, PROXY_SRC, SESSIONS, docker, finish_model_login, list_sessions, network_create,
-                      load_state, model_login_args, save_state, stop_session)
+from .session import (EGRESS_IMAGE, MODEL_API, PROXY, PROXY_SRC, SESSIONS, docker, finish_model_login, fleet_fields, list_sessions,
+                      network_create, load_state, model_login_args, save_state, stop_session)
 
 AGENT_IMAGE = "airlock-agent-gw:latest"
 GATEWAY_IMAGE = "airlock-gateway:latest"
@@ -78,7 +78,7 @@ def mcp_files(ws: Path) -> None:
 
 
 def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_login: bool = True, image: str = AGENT_IMAGE,
-                          gateway_image: str = GATEWAY_IMAGE) -> dict:
+                          gateway_image: str = GATEWAY_IMAGE, fleet: dict | None = None) -> dict:
     env = environment(cfg, env_name)
     if not env.tools:
         raise ConfigError(f"environment {env.name} has no tools configured")
@@ -96,7 +96,8 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
     token = secrets.token_urlsafe(32)
     st = {"id": sid, "status": "starting", "mode": "gateway", "environment": env.name, "nodes": [], "image": image,
           "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],
-          "tools": env.tool_names(), "token_sha256": token_hash(token), "isolation": env.isolation}
+          "tools": env.tool_names(), "token_sha256": token_hash(token), "isolation": env.isolation,
+          **fleet_fields(**(fleet or {}))}
     save_state(st)
     audit.log("controller", "session.start", mode="gateway", environment=env.name, tools=env.tool_names())
     try:

@@ -389,6 +389,23 @@ def cmd_approvals(a, cfg) -> int:
     return 0
 
 
+def cmd_fleet(a, cfg) -> int:
+    """Every session with its state and why (docs/fleet/FLEET_SRS.md FLT-1); `--json` is what GET /api/fleet returns."""
+    from . import fleet
+    snap = fleet.snapshot(cfg)
+    if a.json:
+        print(json.dumps(snap, indent=2))
+        return 0
+    cut = lambda t, n: t if len(t) <= n else t[:n - 1] + "…"   # noqa: E731
+    for r in snap["rows"]:
+        flags = ",".join(r["flags"])
+        print(f"{r['id']:10} {r['mode']:8} {r['state']:8} {cut(r['owner'], 14):14} {cut(', '.join(r['nodes']), 18):18} {flags:7} "
+              f"{r['state_source']}: {r['reason']}")
+    s = snap["summary"]
+    print(" ".join(f"{k}={v}" for k, v in s["by_state"].items()) + f"  stuck={s['stuck']} detached={s['detached']} unseen={s['unseen']}")
+    return 0
+
+
 def cmd_test(a, cfg) -> int:
     """Policy self-checks: forbidden calls through the gateway code must fail and never reach a connector."""
     from . import envs
@@ -497,6 +514,8 @@ def main(argv=None) -> None:
     ap = sub.add_parser("approvals", help="mutating calls waiting for a human")
     ap.add_argument("action", choices=["list", "approve", "reject", "session"])
     ap.add_argument("args", nargs="*")
+    fl = sub.add_parser("fleet", help="every session with its state (blocked, working, done, idle, stopped) and why")
+    fl.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet")
     te = sub.add_parser("test", help="policy self-checks of the gateway")
     te.add_argument("--env")
     u = sub.add_parser("ui")
@@ -509,7 +528,7 @@ def main(argv=None) -> None:
                 "session": lambda: cmd_session(a, cfg), "auth": lambda: cmd_auth(a, cfg), "ops": lambda: cmd_ops(a, cfg), "sweep": lambda: cmd_sweep(a, cfg),
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
-                "approvals": lambda: cmd_approvals(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
+                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         code = 2

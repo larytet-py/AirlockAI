@@ -20,7 +20,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import awsimport, nodeaccess, nodestats, session, sources, sshaccess
+from . import awsimport, fleet, nodeaccess, nodestats, session, sources, sshaccess
 from .ui_kit import (KIT_CSS, bar_btn, bulk_bar, chip, copy_pill, edit_name, kebab, kit_tail, menu, mi_act, mi_link, mi_post,
                      post_btn)
 from .audit import Audit
@@ -51,7 +51,7 @@ onclick="const f=document.getElementById('addnode');f.hidden=!f.hidden;if(!f.hid
 <h2>AI sessions <span class=hint>{sess_hint}</span> {prune} <span id=stamp class=hint></span></h2>
 <form id=sbulk method=post hidden></form>
 <div class=tablewrap><table id=sess aria-label="AI sessions" style="min-width:820px"><thead><tr><th style="width:2rem"><input type=checkbox class=selall data-for=sess aria-label="Select all sessions">
-<th>Session<th>Agent<th>CPU &middot; memory &middot; workspace<th>Node<th style="width:2.5rem"></tr></thead><tbody>{sessions}</tbody></table></div>
+<th>Session<th>Agent<th>Owner<th>CPU &middot; memory &middot; workspace<th>Node<th style="width:2.5rem"></tr></thead><tbody>{sessions}</tbody></table></div>
 {node_bar}{sess_bar}{kit}
 <script>
 const gb=b=>b>=2**30?(b/2**30).toFixed(1)+' GB':(b/2**20).toFixed(0)+' MB';
@@ -109,8 +109,28 @@ def session_dead(s: dict) -> bool:
     return s["status"] in ("stopped", "needs_cleanup")
 
 
-def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: str, where: str, extra: str = "") -> str:
-    """One row of an AI sessions table (EC2 and PROD alike, docs/UI_REFACTOR_SPEC.md 4.2 and 5.3)."""
+FLAG_TITLES = {"stuck": "working, but no output or audit event for a long time (the process is alive)",
+               "detached": "agent container is up and no client is attached; it keeps running", "error": "its state could not be read"}
+
+
+def state_chip(fr, *, rm_attrs: str = "") -> str:
+    """P3 chip for the fleet state of one session (FLT-1, 2): the state name is always the text, the reason is the tooltip."""
+    cls = {"blocked": "c-bad", "working": "c-ok", "done": "c-warn", "idle": "c-idle", "stopped": "c-idle"}[fr.state]
+    label = fr.state
+    if fr.state == "stopped" and fr.status == "needs_cleanup":
+        cls, label = "c-bad", "cleanup pending"
+    elif fr.state == "stopped" and fr.status == "running":
+        cls, label = "c-bad", "NOT RUNNING"
+    return chip(cls, label, "✕ remove" if rm_attrs else "", title=fr.reason, attrs=rm_attrs)
+
+
+def flag_tags(fr) -> str:
+    return "".join(f'<span class="chip c-warn" title="{e(FLAG_TITLES.get(f, f))}"><span class=t>{e(f)}</span></span> ' for f in fr.flags)
+
+
+def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: str, where: str, extra: str = "", fr=None) -> str:
+    """One row of an AI sessions table (EC2 and PROD alike, docs/UI_REFACTOR_SPEC.md 4.2 and 5.3). `fr` is the session's fleet.SessionRow:
+    the agent cell shows its state chip (reason as tooltip) and flag tags, and the owner has a column."""
     sid, name, status = s["id"], s.get("name", ""), s["status"]
     live, dead = status == "running", session_dead(s)
     namecell = edit_name(name or sid, f"/sessions/{sid}/name", field="name", value=name, pattern=SESSION_NAME_PATTERN,
@@ -120,16 +140,20 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     pill = f'<div data-liveonly>{copy_pill(sshaccess.command(s))}</div>' if live and s.get("ssh") else ""
     err = f'<div class=sub style="color:var(--bad);font-family:inherit">{e(s["error"])}</div>' if s.get("error") else ""
     rm_attrs = f'form=act formaction="{e(rm)}" name=ssel value="{e(sid)}"'
-    if live:
-        agent = chip("c-idle", "checking…")   # the page script asks docker and turns it into "running" or "NOT RUNNING ✕ remove"
-    elif status == "starting" and not dead:
+    if fr is None:
+        fr = fleet.collect_one(s)
+    if status == "starting" and not dead:
         agent = chip("c-warn pulse", "starting…", attrs=f'data-starting="{int(s.get("started_at", time.time()))}"')
     elif status == "stopping":
         agent = chip("c-warn pulse", "stopping…")
+    elif fr.state == "stopped":
+        # stopped, stuck in cleanup, start never finished, or the agent container is gone: one click removes it
+        live, dead = False, True
+        agent = state_chip(fr, rm_attrs=rm_attrs)
     else:
-        label = {"stopped": "stopped", "needs_cleanup": "cleanup pending"}.get(status, "NOT RUNNING")
-        agent = chip("c-idle" if status == "stopped" else "c-bad", label, "✕ remove", attrs=rm_attrs,
-                     title="Not doing anything. Click to remove it" + (" (the key and sudo rule are revoked first)." if status != "stopped" else "."))
+        agent = state_chip(fr)
+    agent += (" " if fr.flags else "") + flag_tags(fr)
+    owner = e(fr.owner) + (f'<small class=sub>{e(fr.group)}</small>' if fr.group else "")
     opens = ""
     if live:
         opens = (f'<a class=lnk data-liveonly data-claude href="/sessions/{e(sid)}/term?cmd=claude" target=_blank rel=noopener>claude &#x2197;</a>'
@@ -145,10 +169,10 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     if not busy:
         items.append(mi_post("Stop & remove" if live else "Remove", rm, "ssel", sid, arm="Stop & remove?" if live else "", danger=True, key="Del",
                              extra="data-rm"))
-    return (f'<tr data-kind={kind} data-key="{e(sid)}" data-sid="{e(sid)}" data-life="{e(status)}" data-live=0 data-dead={1 if dead else 0} '
+    return (f'<tr data-kind={kind} data-key="{e(sid)}" data-sid="{e(sid)}" data-life="{e(status)}" data-live=0 data-dead={1 if dead else 0} data-state="{e(fr.state)}" '
             f'data-nodes="{e(",".join(s.get("nodes", [])))}" data-targets="{e(",".join(s.get("nodes", [])) or s.get("environment", ""))}" data-rmform=act data-rmaction="{e(rm)}">'
             f'<td><input type=checkbox class=rowsel name=ssel value="{e(sid)}" form={form} aria-label="Select session {e(name or sid)}">'
-            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
+            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}<td data-f=owner>{owner}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
             f'<td>{kebab(name or sid)}{menu(name or sid, items)}</tr>')
 
 
@@ -319,13 +343,14 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         if not rows:
             rows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No nodes yet. Add one, or import your AWS instances.</tr>'
         srows = ""
+        frs = {r.id: r for r in fleet.collect(cfg)}
         for s in sandbox:
             metrics = ('<div class="meta row"><span>cpu <b data-f=cpu>-</b></span><span>mem <b data-f=mem>-</b></span>'
                        '<span>ws <b data-f=workspace>-</b></span></div>')
             srows += session_row(s, kind="sess", form="sbulk", rm="/sessions/bulk-remove", stop="/sessions/bulk-stop", metrics=metrics,
-                                 where=", ".join(s["nodes"]))
+                                 where=", ".join(s["nodes"]), fr=frs.get(s["id"]))
         if not srows:
-            srows = '<tr><td colspan=6 class=hint style="text-align:center;padding:1rem">No AI sessions. Tick a node that is up and click Start session.</tr>'
+            srows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No AI sessions. Tick a node that is up and click Start session.</tr>'
         if not awsimport.available():
             aws_link = '<span class=hint>Import from AWS: AWS CLI not found</span>'
         elif not awsimport.current_user():
@@ -646,6 +671,11 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     @app.get("/api/sessions/stats")
     def sessions_stats():
         return session.session_stats()
+
+    @app.get("/api/fleet")
+    def api_fleet():
+        """Every session with its state, owner, flags and the summary (docs/fleet/FLEET_SRS.md API-1). Same token and Origin rules as every route."""
+        return fleet.snapshot(load_config(config_path))
 
     @app.post("/sessions/{sid}/name")
     def session_name(sid: str, name: str = Form("")):
