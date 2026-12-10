@@ -247,6 +247,12 @@ The state comes from, in this order: the status of the record; the hook file `<s
 
 `airlock fleet [--json]` and `GET /api/fleet` (same UI token and Origin rules as every page) return the same rows and a summary. The state is rebuilt from the session files plus one `docker inspect` and one `docker stats`, so it survives a controller restart. New sessions record `owner` (`$AIRLOCK_USER`, else the OS user), `group`, `template`, `parent`, `mcp`, `budget_usd`, `ttl` and `seen`; older sessions show the controller user as owner.
 
+### Inbox
+
+The **Inbox** tab (`/inbox`) lists everything that waits for a human, oldest first, across all sessions: mutating calls blocked in gateway sessions, items of agent access proposals, and sessions that finished while you were not looking (`done`). Each row shows the tool, its arguments (secrets masked), risk (`read`, `mutating`, `question`), session, owner, node and how long it has waited. **Approve** is one click; **Reject** needs two (the button arms, the second click sends the `confirm` field); **Peek** opens the session's live log for now (the live peek panel arrives in a later step); a finished session has **Review changes** and **Mark seen**. The nav shows the pending count on every page (absent at 0) and the page title carries it.
+
+Item ids name their kind: `approval:<session>:<approval id>`, `proposal:<proposal id>:<item id>`, `done:<session>`. `GET /api/fleet/inbox` returns `{items, count, by_kind}`; `POST /api/fleet/inbox/{id}/decide` takes `decision` (`approved`, `rejected`, `session` for approvals, `seen` for done items), `confirm=1` (required for `rejected`, otherwise 409 with the question) and an optional `note`. An unknown or already decided item is refused with a message and nothing changes. Every decision is written to the session's audit as `inbox.decide` with the acting user (`$AIRLOCK_USER`, else the OS user). `airlock inbox [--json]` lists the same items; decide from the page or with `airlock approvals`.
+
 ## Why not rely on the agent's own rules
 
 Permission modes, hooks and CLAUDE.md are part of the agent harness and can be bypassed by a bug, an update or a prompt injection. AirlockAI enforces limits at the network and container boundary, below any harness, so the same policy holds for every agent.

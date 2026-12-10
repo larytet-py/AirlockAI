@@ -73,6 +73,7 @@ Work:
 - `detached` flag: tmux reports zero attached clients.
 - Endpoints `GET /api/fleet/sessions/{sid}/peek`, `POST .../send`, `POST /api/fleet/broadcast`; a Peek panel on the session (live refresh every 2 s while open); the broadcast field in the bulk bar (P4); keys `j k x Enter b n ? 1-9` as in the mock.
 - `airlock peek <session>`, `airlock send <session> <text>`.
+- Follow-up from F2: the inbox's Peek and Review links point at `/audit/<session>` until this step; repoint them to the new peek panel (one line in `ui_inbox.row_html`).
 Acceptance: with a fake docker, the exact argv for capture and send is asserted; output with a planted secret is redacted; send to a blocked session is refused; audit rows exist; image has tmux (a static check of the Dockerfile text); keys never run while typing in an input.
 Size: large.
 
@@ -104,6 +105,7 @@ Size: large.
 
 Goal: capacity at a glance.
 Work: `GET /nodes` page and `/api/fleet/nodes` joining `nodestats` (load, cores, memory, disk), EC2 state (existing AWS helpers), and session slot use; red thresholds (load above cores, disk 85% or more) shown with text as well as color; "▶ start" chip for a stopped instance using the existing `/nodes/aws/start`; the summary strip (state counts, stuck, overlapping, spend today, slots) above the fleet list, each count a filter.
+Follow-up from F2: the nav badge calls `inbox.count()` (a full `fleet.collect`) on every page render; add the 2 s cache of NFR-6 for the whole `collect` result (keep an uncached path for tests that assert exact docker call counts).
 Acceptance: rendering from fake stats; thresholds; the start chip posts to the existing endpoint; the strip counts equal `summary()`.
 Size: medium.
 

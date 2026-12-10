@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -406,6 +407,22 @@ def cmd_fleet(a, cfg) -> int:
     return 0
 
 
+def cmd_inbox(a, cfg) -> int:
+    """Everything waiting for you, oldest first (docs/fleet/FLEET_SRS.md INB-1); `--json` is what GET /api/fleet/inbox returns."""
+    from . import inbox
+    snap = inbox.snapshot(cfg)
+    if a.json:
+        print(json.dumps(snap, indent=2))
+        return 0
+    clean = lambda t: re.sub(r"[\x00-\x1f\x7f]", " ", str(t))   # noqa: E731 - text from sessions never reaches the terminal as control codes
+    cut = lambda t, n: t if len(t) <= n else t[:n - 1] + "…"   # noqa: E731
+    for i in snap["items"]:
+        what = clean(i["tool"] or i["text"])
+        print(f"{cut(clean(i['id']), 34):34} {i['kind']:9} {i['risk'] or '-':9} {cut(clean(i['owner']), 14):14} {int(i['age']):>6}s  {cut(what, 40)}")
+    print(f"{snap['count']} waiting" + ("  (decide with: airlock approvals approve|reject SESSION/ID, or the Inbox page)" if snap["count"] else ""))
+    return 0
+
+
 def cmd_test(a, cfg) -> int:
     """Policy self-checks: forbidden calls through the gateway code must fail and never reach a connector."""
     from . import envs
@@ -516,6 +533,8 @@ def main(argv=None) -> None:
     ap.add_argument("args", nargs="*")
     fl = sub.add_parser("fleet", help="every session with its state (blocked, working, done, idle, stopped) and why")
     fl.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet")
+    ib = sub.add_parser("inbox", help="everything waiting for you: blocked calls, access requests, finished sessions")
+    ib.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet/inbox")
     te = sub.add_parser("test", help="policy self-checks of the gateway")
     te.add_argument("--env")
     u = sub.add_parser("ui")
@@ -528,7 +547,7 @@ def main(argv=None) -> None:
                 "session": lambda: cmd_session(a, cfg), "auth": lambda: cmd_auth(a, cfg), "ops": lambda: cmd_ops(a, cfg), "sweep": lambda: cmd_sweep(a, cfg),
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
-                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
+                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         code = 2

@@ -20,7 +20,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import awsimport, fleet, nodeaccess, nodestats, session, sources, sshaccess
+from . import awsimport, fleet, inbox, nodeaccess, nodestats, session, sources, sshaccess
 from .ui_kit import (KIT_CSS, bar_btn, bulk_bar, chip, copy_pill, edit_name, kebab, kit_tail, menu, mi_act, mi_link, mi_post,
                      post_btn)
 from .audit import Audit
@@ -201,9 +201,15 @@ def nav_html(active: str) -> str:
     except Exception:
         waiting = 0
     wait = f'<span class="badge wait" title="waiting for your approval">{waiting} waiting</span>' if waiting else ""
+    try:   # the Needs-you inbox: approvals, proposal items and finished-unseen sessions of every session
+        need = inbox.count()
+    except Exception:
+        need = 0
+    needs = f'<span id=inbox-badge class="badge wait" title="items waiting for you">{need}</span>' if need else ""
     return (f'<nav aria-label=Tabs><div class=brand>AirlockAI</div>'
             f'<a class="tab ec2{" on" if active == "ec2" else ""}" href="/?tab=ec2">EC2 {badge(n_ec2)}</a>'
             f'<a class="tab prod{" on" if active == "prod" else ""}" href="/prod{"#waiting" if waiting else ""}">PROD {badge(n_prod)}{wait}</a>'
+            f'<a class="tab{" on" if active == "inbox" else ""}" href="/inbox">Inbox {needs}</a>'
             f'<a class="tab{" on" if active == "settings" else ""}" href="/settings">Settings</a>'
             f'<small>{"Mode 2: gateway" if active == "prod" else "Mode 1: sandbox" if active == "ec2" else ""}</small></nav>')
 
@@ -855,6 +861,8 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
             os.waitpid(pid, 0)
             os.close(fd)
 
+    from .ui_inbox import make_inbox
     from .ui_prod import make_prod
     make_prod(app, config_path, nav_html, BASE_CSS, start_async)
+    make_inbox(app, config_path, nav_html, BASE_CSS)
     return app
