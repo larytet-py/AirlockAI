@@ -124,8 +124,9 @@ def test_source_changes_are_audited(home, tmp_path):
     c = TestClient(ui.make_app(str(p)), base_url="http://127.0.0.1:8800", follow_redirects=True)
     c.post("/settings/sources", data={"node": "n1", "action": "add", "path": "~/proj", "mode": "rw"})
     c.post("/settings/sources", data={"action": "add", "path": "~/.ssh"})                   # refused: not logged
-    rows = [json.loads(ln)["payload"] for ln in Audit("settings").path.read_text().splitlines()]
-    assert rows == [{"node": "n1", "action": "add", "path": "~/proj", "mode": "rw"}]
+    recs = [json.loads(ln) for ln in Audit("settings").path.read_text().splitlines()]
+    assert [r["node"] for r in recs] == ["n1"]                      # `node` is a top-level field of the record
+    assert [r["payload"] for r in recs] == [{"action": "add", "path": "~/proj", "mode": "rw"}]
 
 
 def test_folder_picker_lists_only_visible_folders_inside_home(home, tmp_path):

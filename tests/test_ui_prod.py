@@ -5,6 +5,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from airlock import config as C
+from fleet_helpers import fake_session
 from airlock import envs, gateway, gwsession, patternstore, session, ui, ui_prod
 
 CFG = """version: 1
@@ -44,15 +45,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(envs, "kubectl_contexts", lambda timeout=10: ["uat-ctx", "prod-eu", "kind-dev"])   # new contexts appear on a rescan
     c.cfg, c.tmp = p, tmp_path
     return c
-
-
-def fake_session(tmp, sid, mode, status="running", **kw):
-    d = tmp / "sessions" / sid
-    d.mkdir(parents=True)
-    st = {"id": sid, "status": status, "mode": mode, "nodes": [] if mode == "gateway" else ["JohnTestApi"], "workspace": str(tmp / "ws" / sid), **kw}
-    (d / "session.json").write_text(json.dumps(st))
-    (d / "inbox").mkdir()
-    return st
 
 
 def test_two_tabs_on_the_left_and_choice_is_remembered(client):

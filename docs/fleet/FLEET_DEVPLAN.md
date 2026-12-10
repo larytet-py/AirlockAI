@@ -35,7 +35,8 @@ Constraints for every agent brief:
 Goal: the suite starts and ends green so every later failure is ours.
 Work: find why `tests/test_sources.py::test_source_changes_are_audited` fails (the audit row has no `node` key where the test expects one,
 or the reverse) and fix the code or the test, whichever is wrong, with a one-line reason in the commit.
-Acceptance: `uv run pytest -q` passes with 0 failures.
+Also: register a `req` pytest marker in `pyproject.toml`; create `tests/fleet_helpers.py` with the fakes of the test plan section 2 (`fake_session` moved from `tests/test_ui_prod.py`, `FakeDocker`, `FakeClock`, `write_hook_state`, `fake_approval`, `SECRET`); add `scripts/check_req_coverage.py` that lists phase 1 SRS requirement IDs that no test marks with `@pytest.mark.req("ID")` (report only until F9, then it fails the release check).
+Acceptance: `uv run pytest -q` passes with 0 failures; the helpers import; the coverage script runs and prints the uncovered IDs.
 Size: small.
 
 ### F1. Fleet state model and API (FLT-1, 2, 3, 4, 5, 6, 7, 11, LIF-11, API-1 part)

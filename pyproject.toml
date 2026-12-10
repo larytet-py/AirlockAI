@@ -36,5 +36,8 @@ build-backend = "hatchling.build"
 packages = ["airlock"]
 
 [tool.pytest.ini_options]
-markers = ["integration: needs docker and a real test node (AIRLOCK_CONFIG)"]
+markers = [
+  "integration: needs docker and a real test node (AIRLOCK_CONFIG)",
+  "req(id): the SRS requirement id (docs/fleet/FLEET_SRS.md) this test verifies",
+]
 addopts = "-m 'not integration'"
