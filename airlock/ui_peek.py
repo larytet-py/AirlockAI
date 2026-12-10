@@ -13,7 +13,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import peek as P
 from . import session
-from .config import ConfigError
+from . import fleet
+from .config import ConfigError, load_config
 from .ui_kit import KIT_CSS
 
 e = html.escape
@@ -56,16 +57,16 @@ def status_of(msg: str) -> int:
     return 404 if msg.startswith("unknown") else 409 if ("not running" in msg or "blocked" in msg or "not available" in msg) else 400
 
 
-def make_peek(app: FastAPI, config_path, nav_html, base_css: str) -> None:
+def make_peek(app: FastAPI, config_path, nav_html, base_css: str, guard=None) -> None:
     def fail(ex: Exception):
         msg = str(ex)
-        return JSONResponse({"error": msg}, status_code=status_of(msg))
+        return JSONResponse({"error": msg}, status_code=ex.status if isinstance(ex, fleet.AccessError) else status_of(msg))
 
     @app.get("/api/fleet/sessions/{sid}/peek")
     def api_peek(sid: str, lines: str = str(P.LINES_DEFAULT)):
         try:
-            n = P.clamp_lines(lines)
-            return {"id": sid, "lines": n, "text": P.peek(sid, n)}
+            text = P.peek(sid, lines, user=fleet.acting(), cfg=load_config(config_path))
+            return {"id": sid, "lines": P.clamp_lines(lines), "text": text}
         except ConfigError as ex:
             return fail(ex)
 
@@ -73,7 +74,7 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str) -> None:
     async def api_send(sid: str, request: Request):
         form = await request.form()
         try:
-            P.send(sid, str(form.get("text", "")), session.current_user())
+            P.send(sid, str(form.get("text", "")), fleet.acting(), load_config(config_path))
         except ConfigError as ex:
             return fail(ex)
         return {"ok": True, "id": sid}
@@ -85,7 +86,7 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str) -> None:
         form = await request.form()
         ids = [str(v) for k in ("ids", "ssel") for v in form.getlist(k)]
         try:
-            out = P.broadcast(ids, str(form.get("text", "")), session.current_user())
+            out = P.broadcast(ids, str(form.get("text", "")), fleet.acting(), load_config(config_path))
             status = 200
         except ConfigError as ex:
             out, status = {"error": str(ex)}, 400
@@ -108,9 +109,9 @@ def make_peek(app: FastAPI, config_path, nav_html, base_css: str) -> None:
         if not P.SID_RE.match(sid):
             return HTMLResponse("unknown session", status_code=404)
         try:
-            st = session.load_state(sid)
-        except Exception:                                  # noqa: BLE001
-            return HTMLResponse("unknown session", status_code=404)
+            st = fleet.require(load_config(config_path), fleet.acting(), "peek", sid)     # hidden: 404, like a missing one
+        except fleet.AccessError as ex:
+            return HTMLResponse(e(str(ex)) if ex.status == 403 else "unknown session", status_code=ex.status)
         if st.get("status") != "running":
             return HTMLResponse(f"session {e(sid)} is not running", status_code=409)
         page = PAGE

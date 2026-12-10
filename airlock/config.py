@@ -104,6 +104,54 @@ class Node(Strict):
 
 
 
+FLEET_KEYS = {"users", "default_visibility", "max_sessions_per_user", "quotas", "node_slots", "stuck_after_s", "user_header"}
+FLEET_ROLES = ("operator", "viewer")
+FLEET_VISIBILITIES = ("private", "team", "everyone")
+USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@\-]{0,63}$")
+HEADER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-]{0,63}$")
+
+
+def _count(v, what: str, minimum: int = 1) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or v < minimum:
+        raise ValueError(f"{what} must be a whole number of at least {minimum}")
+    return v
+
+
+def check_fleet(v: dict) -> dict:
+    """The optional `fleet:` block (docs/fleet/FLEET_SRS.md GOV-1, GOV-2, LIF-7, NOD-4): unknown keys and bad values are refused."""
+    bad = set(v) - FLEET_KEYS
+    if bad:
+        raise ValueError(f"fleet: unknown key(s) {', '.join(sorted(map(str, bad)))}")
+    n = v.get("stuck_after_s")
+    if n is not None and (isinstance(n, bool) or not isinstance(n, (int, float)) or n <= 0):
+        raise ValueError("fleet.stuck_after_s must be a positive number of seconds")
+    if "users" in v:
+        users = v["users"]
+        if not isinstance(users, dict):
+            raise ValueError("fleet.users must be a mapping of user name to operator or viewer")
+        for u, role in users.items():
+            if not isinstance(u, str) or not USER_RE.match(u):
+                raise ValueError(f"fleet.users: bad user name {u!r}")
+            if role not in FLEET_ROLES:
+                raise ValueError(f"fleet.users.{u}: role must be one of {', '.join(FLEET_ROLES)}")
+    if "default_visibility" in v and v["default_visibility"] not in FLEET_VISIBILITIES:
+        raise ValueError(f"fleet.default_visibility must be one of {', '.join(FLEET_VISIBILITIES)}")
+    if "max_sessions_per_user" in v:
+        _count(v["max_sessions_per_user"], "fleet.max_sessions_per_user")
+    for key, what in (("quotas", "user"), ("node_slots", "node")):
+        if key in v:
+            m = v[key]
+            if not isinstance(m, dict):
+                raise ValueError(f"fleet.{key} must be a mapping of {what} name to a number")
+            for k, n in m.items():
+                if not isinstance(k, str) or not USER_RE.match(k):
+                    raise ValueError(f"fleet.{key}: bad {what} name {k!r}")
+                _count(n, f"fleet.{key}.{k}")
+    if "user_header" in v and (not isinstance(v["user_header"], str) or not HEADER_RE.match(v["user_header"])):
+        raise ValueError("fleet.user_header must be an HTTP header name (letters, digits, dash)")
+    return v
+
+
 class Config(Strict):
     version: Literal[1] = 1
     include: list[str] = []
@@ -113,18 +161,12 @@ class Config(Strict):
     environments: list[dict[str, Any]] = []
     query_patterns: list[dict[str, Any]] = []
     integrations: dict[str, Any] = {}
-    fleet: dict[str, Any] = {}      # optional: stuck_after_s (seconds a working session may be silent before it is flagged stuck)
+    fleet: dict[str, Any] = {}      # optional: see FLEET_KEYS and check_fleet above
 
     @field_validator("fleet")
     @classmethod
     def _check_fleet(cls, v):
-        bad = set(v) - {"stuck_after_s"}
-        if bad:
-            raise ValueError(f"fleet: unknown key(s) {', '.join(sorted(bad))}")
-        n = v.get("stuck_after_s")
-        if n is not None and (isinstance(n, bool) or not isinstance(n, (int, float)) or n <= 0):
-            raise ValueError("fleet.stuck_after_s must be a positive number of seconds")
-        return v
+        return check_fleet(v)
 
     def node(self, name: str) -> Node:
         for n in self.nodes:
@@ -565,6 +607,47 @@ def edit_meta(path, names: list[str], *, add_labels: list[str] = (), remove_labe
                 n["labels"] = labels
             else:
                 n.pop("labels", None)
+    return _guard(path, mutate)
+
+
+def set_fleet_limit(path, kind: str, name: str, limit: int | None) -> Config:
+    """NOD-4: persist one limit into the `fleet:` block of the config file (comments and layout kept, the result validated before
+    it replaces the file). kind: `user` (fleet.quotas[name]), `node` (fleet.node_slots[name]) or `default` (fleet.max_sessions_per_user,
+    name ignored). `limit=None` removes it."""
+    if kind not in ("user", "node", "default"):
+        raise ConfigError("kind is user, node or default")
+    if limit is not None:
+        try:
+            _count(limit, "the limit")
+        except ValueError as ex:
+            raise ConfigError(str(ex)) from None
+    if kind != "default" and not USER_RE.match(name or ""):
+        raise ConfigError(f"bad {kind} name")
+    key = {"user": "quotas", "node": "node_slots"}.get(kind)
+
+    def mutate(data):
+        fl = data.get("fleet")
+        if fl is None:
+            if limit is None:
+                return
+            fl = data["fleet"] = {}
+        if key is None:
+            if limit is None:
+                fl.pop("max_sessions_per_user", None)
+            else:
+                fl["max_sessions_per_user"] = limit
+            return
+        m = fl.get(key)
+        if m is None:
+            if limit is None:
+                return
+            m = fl[key] = {}
+        if limit is None:
+            m.pop(name, None)
+            if not m:
+                fl.pop(key, None)
+        else:
+            m[name] = limit
     return _guard(path, mutate)
 
 

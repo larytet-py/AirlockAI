@@ -34,6 +34,12 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(session, "docker", fd)
         return fd
     e.docker = docker
+
+    def fleet_block(block):
+        """Turns on F4 roles: with a `fleet:` block alice is a plain owner and bob a stranger (default config is single-user)."""
+        cfgfile.write_text(CFG + block)
+        e.cfg = C.load_config(str(cfgfile))
+    e.fleet_block = fleet_block
     e.client = lambda: TestClient(ui.make_app(str(cfgfile)), base_url="http://127.0.0.1:8800", follow_redirects=False)
     e.sess = lambda sid=SID, **kw: fake_session(tmp_path, sid, "sandbox", owner=kw.pop("owner", "alice"), **kw)
     docker()
@@ -128,8 +134,9 @@ def test_broadcast_sends_per_session_audits_each_and_reports_the_skipped(env):
     env.sess(SID)
     env.sess(SID2)
     env.sess(SID3, owner="bob")
+    env.fleet_block("fleet:\n  default_visibility: everyone\n")      # F4: a session of another user is not writable
     fd = env.docker()
-    out = P.broadcast([SID, SID2, SID3, SID, "nosuch11"], "status please", "alice")
+    out = P.broadcast([SID, SID2, SID3, SID, "nosuch11"], "status please", "alice", env.cfg)
     assert out["sent"] == [SID, SID2]
     assert {s["id"] for s in out["skipped"]} == {SID3, "nosuch11"}
     assert "not yours" in next(s["reason"] for s in out["skipped"] if s["id"] == SID3)
@@ -212,6 +219,7 @@ def test_endpoints_need_the_token_and_origin_and_the_panel_escapes_terminal_text
 def test_broadcast_endpoint_and_the_bulk_bar_field(env):
     env.sess(SID)
     env.sess(SID3, owner="bob")
+    env.fleet_block("fleet:\n  default_visibility: everyone\n")
     env.docker({("inspect",): f"/air-agent-{SID} true\n", ("stats",): f"air-agent-{SID}|0.0%|20MiB / 1GiB\n"})
     c = env.client()
     r = c.post("/api/fleet/broadcast", data={"text": "go", "ids": [SID, SID3]}).json()

@@ -192,7 +192,7 @@ def check_name(name: str, sid: str, sessions: list[dict]) -> str:
 
 def set_name(sid: str, name: str) -> str:
     from .audit import Audit
-    from .session import list_sessions, load_state, save_state
+    from .session import audit_user, list_sessions, load_state, save_state
     st = load_state(sid)
     name = check_name(name, sid, list_sessions())
     if name:
@@ -201,5 +201,5 @@ def set_name(sid: str, name: str) -> str:
         st.pop("name", None)
     save_state(st)
     write_config()
-    Audit(sid).log("controller", "session.renamed", name=name)
+    Audit(sid).log("controller", "session.renamed", name=name, user=audit_user())
     return name

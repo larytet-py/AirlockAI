@@ -22,7 +22,7 @@ from .gateway import decide_approval, list_approvals
 from .gwserver import token_hash
 from .patternstore import PatternStore
 from .patterns import Pattern, PatternError
-from .session import (EGRESS_IMAGE, MODEL_API, PROXY, PROXY_SRC, SESSIONS, docker, finish_model_login, fleet_fields, list_sessions,
+from .session import (EGRESS_IMAGE, audit_user, MODEL_API, PROXY, PROXY_SRC, SESSIONS, docker, finish_model_login, fleet_fields, list_sessions,
                       network_create, load_state, model_login_args, save_state, stop_session)
 
 AGENT_IMAGE = "airlock-agent-gw:latest"
@@ -84,22 +84,25 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
         raise ConfigError(f"environment {env.name} has no tools configured")
     check_credentials(env)
     config_path = Path(config_path or os.environ.get("AIRLOCK_CONFIG") or HOME / "airlock.yaml").resolve()
+    from . import fleet as fleetmod
+    ff = fleet_fields(**(fleet or {}))
     sid = secrets.token_hex(4)
-    d = SESSIONS / sid
-    d.mkdir(parents=True)
-    inbox = d / "inbox"
-    inbox.mkdir()
-    inbox.chmod(0o700)  # written by the gateway container (same uid); the agent has no access to it
-    ws = HOME / "workspaces" / sid
-    ws.mkdir(parents=True)
-    audit = Audit(sid)
     token = secrets.token_urlsafe(32)
-    st = {"id": sid, "status": "starting", "mode": "gateway", "environment": env.name, "nodes": [], "image": image,
-          "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],
-          "tools": env.tool_names(), "token_sha256": token_hash(token), "isolation": env.isolation,
-          **fleet_fields(**(fleet or {}))}
-    save_state(st)
-    audit.log("controller", "session.start", mode="gateway", environment=env.name, tools=env.tool_names())
+    with fleetmod.START_LOCK:       # LIF-7: the limit check and the record of the new session are one step
+        fleetmod.check_start(cfg, ff["owner"], [env.name])
+        d = SESSIONS / sid
+        d.mkdir(parents=True)
+        inbox = d / "inbox"
+        inbox.mkdir()
+        inbox.chmod(0o700)  # written by the gateway container (same uid); the agent has no access to it
+        ws = HOME / "workspaces" / sid
+        ws.mkdir(parents=True)
+        audit = Audit(sid)
+        st = {"id": sid, "status": "starting", "mode": "gateway", "environment": env.name, "nodes": [], "image": image,
+              "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],
+              "tools": env.tool_names(), "token_sha256": token_hash(token), "isolation": env.isolation, **ff}
+        save_state(st)
+    audit.log("controller", "session.start", mode="gateway", environment=env.name, tools=env.tool_names(), user=ff["owner"])
     try:
         store = PatternStore()  # makes sure the snapshot exists
         st["sources"] = sources.mounts(sandbox=False)   # always read-only for gateway sessions
@@ -215,7 +218,7 @@ def refresh_kube(cfg: Config, sid: str) -> dict:
     st["kube"] = kube
     st.pop("kube_error", None)
     save_state(st)
-    Audit(sid).log("controller", "kube.token_refresh", expires=kube["expires"])
+    Audit(sid).log("controller", "kube.token_refresh", expires=kube["expires"], user=audit_user())
     return kube
 
 
@@ -240,7 +243,7 @@ def pending_approvals() -> list[dict]:
 def decide(sid: str, approval_id: str, decision: str) -> None:
     load_state(sid)
     decide_approval(inbox(sid), approval_id, decision)
-    Audit(sid).log("controller", "approval.decided", approval=approval_id, decision=decision)
+    Audit(sid).log("controller", "approval.decided", approval=approval_id, decision=decision, user=audit_user())
 
 
 def import_proposals(store: PatternStore) -> list[str]:

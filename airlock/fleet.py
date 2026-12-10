@@ -12,15 +12,17 @@ restarted controller finds every session again (LIF-11). It writes one small fil
 the state changed, to remember the previous state across restarts."""
 from __future__ import annotations
 
+import contextvars
 import json
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import audit as audit_mod
 from . import session
-from .config import Config, ConfigError, redact
+from .config import FLEET_VISIBILITIES, USER_RE, Config, ConfigError, redact
 from .gateway import list_approvals
 
 STATES = ("blocked", "working", "done", "idle", "stopped")
@@ -58,6 +60,7 @@ class SessionRow:
     budget: float | None = None
     spend: float | None = None     # None means n/a (the harness reports no cost)
     ctx: float | None = None       # context used, percent; None means n/a
+    visibility: str = ""           # private | team | everyone (the session's own, else fleet.default_visibility)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -134,6 +137,180 @@ def detached(sid: str) -> bool:
     """FLT-7: a live agent container whose tmux terminal has no attached client. It keeps running and can be reattached.
     Unknown (no tmux) is not detached. One `docker exec` per call: ask only for the sessions shown."""
     return tmux_clients(sid) == 0
+
+
+# ------------------------------------------------------------------ users, roles, visibility (GOV-1, GOV-2)
+#
+# Matrix (docs/fleet/FLEET_SRS.md GOV-1; SPEC.md "Roles and visibility"). Roles are per session:
+#   owner     the user who started the session          every action on it
+#   operator  listed in fleet.users as operator         every action on every session
+#   viewer    listed in fleet.users as viewer           see and peek a session whose visibility is team or everyone
+#   stranger  anyone else                               see and peek a session whose visibility is everyone
+# `private` sessions are visible to the owner and the operators only. Actions: see peek send stop kill decide rename.
+# Without a `fleet.users`, `fleet.user_header` or `fleet.default_visibility` the console is single-user and everything is allowed.
+
+CFG: contextvars.ContextVar = contextvars.ContextVar("airlock_request_config", default=None)   # the Config of the web request, if any
+ACTIONS = ("see", "peek", "send", "stop", "kill", "decide", "rename")
+ANONYMOUS = "?"                 # a header value that is not a user name: acts as a stranger, never as the controller's own user
+START_LOCK = threading.Lock()   # makes "check the limits, then record the new session" one step (parallel starts in the UI)
+
+
+class AccessError(ConfigError):
+    """A refused action. `status` is 404 when the user may not even see the session (never says it exists), else 403."""
+
+    def __init__(self, msg: str, status: int):
+        super().__init__(msg)
+        self.status = status
+
+
+def acting() -> str:
+    """The user of the current web request (set by the UI middleware), else the controller's own user ($AIRLOCK_USER or the OS user)."""
+    return session.ACTING.get() or session.current_user()
+
+
+def acting_user(request, cfg: Config | None = None) -> str:
+    """GOV-2: the user behind a request. The header named by `fleet.user_header` is trusted ONLY when that key is configured (it
+    must come from a reverse proxy that sets it and strips it from clients); a missing header falls back to the controller's own
+    user, a malformed one acts as a stranger (ANONYMOUS). Without the key every header is ignored. `request` may be None (CLI)."""
+    name = (getattr(cfg, "fleet", None) or {}).get("user_header")
+    if name and request is not None:
+        v = (request.headers.get(name) or "").strip()
+        if v:
+            return v if USER_RE.match(v) else ANONYMOUS
+    return session.current_user()
+
+
+def _policy(cfg) -> dict:
+    return getattr(cfg, "fleet", None) or {}
+
+
+def restricted(cfg) -> bool:
+    """True once the config asks for roles, visibility or a trusted user header. Otherwise single-user: everything is allowed."""
+    p = _policy(cfg)
+    return bool(p.get("users") or p.get("user_header") or "default_visibility" in p)
+
+
+def default_visibility(cfg) -> str:
+    return _policy(cfg).get("default_visibility") or "private"
+
+
+def role_of(cfg, user: str, owner: str) -> str:
+    """owner | operator | viewer | stranger, for `user` on a session owned by `owner`."""
+    if user == owner:
+        return "owner"
+    return _policy(cfg).get("users", {}).get(user, "stranger")
+
+
+def _field(row, key: str) -> str:
+    v = row.get(key) if isinstance(row, dict) else getattr(row, key, "")
+    return str(v or "")
+
+
+def can(user: str, action: str, row, cfg: Config | None = None) -> bool:
+    """May `user` do `action` on the session `row` (a SessionRow or a session state dict)? See the matrix above."""
+    if action not in ACTIONS:
+        raise ValueError(f"unknown action {action!r}")
+    if not restricted(cfg):
+        return True
+    role = role_of(cfg, user, _field(row, "owner") or session.current_user())
+    if role in ("owner", "operator"):
+        return True
+    vis = _field(row, "visibility")
+    vis = vis if vis in FLEET_VISIBILITIES else default_visibility(cfg)
+    sees = vis == "everyone" or (vis == "team" and role == "viewer")
+    return sees and action in ("see", "peek")
+
+
+def can_start(user: str, cfg: Config | None = None) -> bool:
+    """Viewers (and a malformed proxy header) may not start sessions; everyone else may and then owns what they start."""
+    if not restricted(cfg):
+        return True
+    return user != ANONYMOUS and _policy(cfg).get("users", {}).get(user) != "viewer"
+
+
+def is_operator(user: str, cfg: Config | None = None) -> bool:
+    return not restricted(cfg) or _policy(cfg).get("users", {}).get(user) == "operator"
+
+
+def require(cfg: Config | None, user: str, action: str, sid_or_state) -> dict:
+    """The state dict of the session if `user` may `action` it. Else AccessError: 404 "unknown session" when the user may not see it
+    (or it does not exist: the same answer, so nothing is revealed), 403 with the role and the action otherwise."""
+    st = sid_or_state
+    if not isinstance(st, dict):
+        sid = str(st)
+        try:
+            st = session.load_state(sid) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}", sid) else None
+        except (ConfigError, ValueError, OSError):
+            st = None
+        if st is None:
+            raise AccessError(f"unknown session {sid}", 404)
+    sid = st.get("id", "?")
+    if not can(user, "see", st, cfg):
+        raise AccessError(f"unknown session {sid}", 404)
+    if not can(user, action, st, cfg):
+        role = role_of(cfg, user, str(st.get("owner") or session.current_user()))
+        raise AccessError(f"{user} ({role}) may not {action} session {sid}", 403)
+    return st
+
+
+def visible(cfg: Config | None, user: str, states: list[dict]) -> list[dict]:
+    """The session state dicts `user` may see."""
+    return [s for s in states if can(user, "see", s, cfg)]
+
+
+# ------------------------------------------------------------------ limits (LIF-7, NOD-4)
+
+def _owner(st: dict) -> str:
+    return str(st.get("owner") or session.current_user())
+
+
+def _targets(st: dict) -> list[str]:
+    return list(st.get("nodes") or []) or ([st["environment"]] if st.get("environment") else [])
+
+
+def _holding(now: float) -> list[dict]:
+    """Sessions that use a slot: running, or starting and not stale."""
+    return [s for s in session.list_sessions() if s.get("status") == "running"
+            or (s.get("status") == "starting" and now - s.get("started_at", now) <= START_STALE_S)]
+
+
+def user_limit(cfg: Config | None, user: str) -> tuple[int | None, str]:
+    p = _policy(cfg)
+    if user in (p.get("quotas") or {}):
+        return p["quotas"][user], f"fleet.quotas.{user}"
+    if p.get("max_sessions_per_user"):
+        return p["max_sessions_per_user"], "fleet.max_sessions_per_user"
+    return None, ""
+
+
+def _holders(cfg, user: str, held: list[dict]) -> str:
+    """"id (owner)" per session the user may see; the others are only counted (a hidden session is never named)."""
+    seen = [s for s in held if can(user, "see", s, cfg)]
+    parts = [f"{s['id']} ({_owner(s)})" for s in seen]
+    hidden = len(held) - len(seen)
+    if hidden:
+        parts.append(f"{hidden} session{'s' if hidden != 1 else ''} of other users")
+    return ", ".join(parts)
+
+
+def check_start(cfg: Config | None, user: str, targets: list[str]) -> None:
+    """LIF-7: refuse a start when `user` is at their concurrent limit or a target node (or gateway environment) has no free slot.
+    Counts running and starting sessions. The message names the limit and the holders (session id and owner). Call it holding
+    START_LOCK and record the new session before releasing it."""
+    if not can_start(user, cfg):
+        raise ConfigError(f"{user} may not start sessions (role viewer)")
+    held = _holding(time.time())
+    limit, source = user_limit(cfg, user)
+    mine = [s for s in held if _owner(s) == user]
+    if limit is not None and len(mine) >= limit:
+        raise ConfigError(f"limit reached: {user} may have {limit} session{'s' if limit != 1 else ''} at once ({source}); "
+                          f"held by {_holders(cfg, user, mine)}. Stop one first")
+    slots = _policy(cfg).get("node_slots") or {}
+    for t in targets:
+        used = [s for s in held if t in _targets(s)]
+        if t in slots and len(used) >= slots[t]:
+            raise ConfigError(f"limit reached: {t} has {slots[t]} slot{'s' if slots[t] != 1 else ''} (fleet.node_slots.{t}), "
+                              f"all taken; held by {_holders(cfg, user, used)}")
 
 
 # ------------------------------------------------------------------ per-session files
@@ -239,7 +416,7 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
         template=redact(str(st.get("template") or "")), parent=st.get("parent") or None, name=redact(str(st.get("name") or "")),
         nodes=[redact(str(n)) for n in nodes], task=redact(str(st.get("task") or "")), harness=redact(str(st.get("harness") or "claude")),
         mcp=[redact(str(m)) for m in (st.get("mcp") or [])], budget=num(st.get("budget_usd")), spend=num(st.get("spend_usd")),
-        ctx=num(st.get("ctx")))
+        ctx=num(st.get("ctx")), visibility=st.get("visibility") if st.get("visibility") in FLEET_VISIBILITIES else "")
 
 
 def collect(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, mode: str | None = None) -> list[SessionRow]:
@@ -248,7 +425,7 @@ def collect(cfg: Config | None = None, user: str | None = None, *, detached: boo
 
     `detached=True` also asks each live session's tmux for its client count (one `docker exec` each, so only pages and the API
     that show the rows ask for it); without it the `detached` flag is never set."""
-    now, user = time.time(), user or session.current_user()
+    now, user = time.time(), user or acting()
     stuck = stuck_after_s(cfg)
     try:
         stats: dict | None = session.session_stats(sizes=False)
@@ -258,8 +435,11 @@ def collect(cfg: Config | None = None, user: str | None = None, *, detached: boo
     for st in session.list_sessions():
         if mode and st.get("mode", "sandbox") != mode:
             continue
+        if not can(user, "see", st, cfg):         # GOV-1, NFR-10: a row the user may not see is absent, not masked
+            continue
         try:
             rows.append(_row(st, now=now, user=user, stats=stats, stuck_after=stuck, check_detached=detached))
+            rows[-1].visibility = rows[-1].visibility or default_visibility(cfg)
         except Exception as e:                # noqa: BLE001 - one bad session must not take the list down
             rows.append(SessionRow(id=str(st.get("id", "?")), mode=st.get("mode", "sandbox"), status=str(st.get("status", "")),
                                    state="stopped", state_source="status", reason=redact(f"state unavailable: {e}"[:200]),
@@ -269,7 +449,9 @@ def collect(cfg: Config | None = None, user: str | None = None, *, detached: boo
 
 def collect_one(st: dict, user: str | None = None, cfg: Config | None = None) -> SessionRow:
     """The row of one session record without any docker call (container facts unknown): for rendering a single row."""
-    return _row(st, now=time.time(), user=user or session.current_user(), stats=None, stuck_after=stuck_after_s(cfg))
+    r = _row(st, now=time.time(), user=user or acting(), stats=None, stuck_after=stuck_after_s(cfg))
+    r.visibility = r.visibility or default_visibility(cfg)
+    return r
 
 
 def summary(rows: list[SessionRow]) -> dict:
@@ -282,7 +464,17 @@ def summary(rows: list[SessionRow]) -> dict:
             "groups": sorted({r.group for r in rows if r.group})}
 
 
-def snapshot(cfg: Config | None = None, user: str | None = None, *, detached: bool = False) -> dict:
-    """What `GET /api/fleet` and `airlock fleet --json` return."""
+def snapshot(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, who: str = "all", group: str = "") -> dict:
+    """What `GET /api/fleet` and `airlock fleet --json` return: the rows the user may see (GOV-1). `who="mine"` keeps the user's own
+    sessions (FLT-8); `group="owner"` adds `by_owner`, the session ids per owner."""
+    user = user or acting()
     rows = collect(cfg, user, detached=detached)
-    return {"rows": [r.to_json() for r in rows], "summary": summary(rows)}
+    if who == "mine":
+        rows = [r for r in rows if r.owner == user]
+    out = {"rows": [r.to_json() for r in rows], "summary": summary(rows)}
+    if group == "owner":
+        by: dict[str, list[str]] = {}
+        for r in sorted(rows, key=lambda r: (r.owner.lower(), r.id)):
+            by.setdefault(r.owner, []).append(r.id)
+        out["by_owner"] = by
+    return out

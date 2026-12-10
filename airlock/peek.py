@@ -38,13 +38,17 @@ def clamp_lines(lines) -> int:
     return n
 
 
-def _live(sid: str) -> dict:
+def _live(sid: str, user: str | None = None, cfg=None, action: str = "peek") -> dict:
+    """The state of a running session. With `cfg` and `user` the role is checked FIRST (GOV-1): a session the user may not see
+    is "unknown" (404), exactly like one that does not exist, whatever its status."""
     if not SID_RE.match(sid or ""):
-        raise ConfigError(f"unknown session {sid!r}")
+        raise ConfigError(f"unknown session {sid}")
     try:
         st = session.load_state(sid)
     except Exception:                                     # noqa: BLE001 - no such session file
-        raise ConfigError(f"unknown session {sid!r}")
+        raise ConfigError(f"unknown session {sid}")
+    if cfg is not None and user:
+        fleet.require(cfg, user, action, st)
     if st.get("status") != "running":
         raise ConfigError(f"session {sid} is not running")
     return st
@@ -60,10 +64,10 @@ def _unavailable(p) -> ConfigError:
                        f"fleet console has none): {why}")
 
 
-def peek(sid: str, lines: int = LINES_DEFAULT) -> str:
+def peek(sid: str, lines: int = LINES_DEFAULT, *, user: str | None = None, cfg=None) -> str:
     """The last `lines` lines of the session's terminal. Redacted, escape sequences removed, the newest OUTPUT_CAP characters kept."""
+    _live(sid, user, cfg, "peek")
     n = clamp_lines(lines)
-    _live(sid)
     p = _tmux(sid, "capture-pane", "-p", "-t", session.TMUX_SESSION, "-S", f"-{n}")
     if p.returncode:
         raise _unavailable(p)
@@ -73,19 +77,21 @@ def peek(sid: str, lines: int = LINES_DEFAULT) -> str:
     return text
 
 
-def send(sid: str, text: str, user: str) -> None:
+def send(sid: str, text: str, user: str, cfg=None) -> None:
     """Type `text` into the session's terminal and press Enter. Refused when the session is blocked on a human decision, not
     running, or has no tmux terminal. Audited as `session.send` with the user and the redacted text."""
     user = (user or "").strip()
     if not user:
         raise ConfigError("a user is needed to send")
+    if cfg is not None:
+        _live(sid, user, cfg, "send")                     # the role first: a hidden session answers like a missing one
     text = (text or "").replace("\x00", "")
     if not text.strip():
         raise ConfigError("nothing to send")
     if len(text) > TEXT_MAX:
         raise ConfigError(f"text is too long ({len(text)} characters, at most {TEXT_MAX})")
     st = _live(sid)
-    row = fleet.collect_one(st, user)
+    row = fleet.collect_one(st, user, cfg)
     if row.state == "blocked":
         raise ConfigError(f"session {sid} is blocked: {row.reason}. Decide the pending request first.")
     p = _tmux(sid, "send-keys", "-t", session.TMUX_SESSION, "-l", "--", text)    # one argv element, literal keys
@@ -97,8 +103,9 @@ def send(sid: str, text: str, user: str) -> None:
     Audit(sid).log(user, "session.send", user=user, text=redact(text), **session._audit_nodes(st))
 
 
-def broadcast(ids: list[str], text: str, user: str) -> dict:
-    """One `send` per id (so one audit row each). Until roles exist (F4) a user may send only to sessions they own.
+def broadcast(ids: list[str], text: str, user: str, cfg=None) -> dict:
+    """One `send` per id (so one audit row each). A session is skipped unless `fleet.can(user, "send", ...)`: a hidden one is
+    reported as unknown (like a missing id), a visible one the user may not write to as "not yours (owner ...)".
     Returns {"sent": [ids], "skipped": [{"id", "reason"}]}: nothing is dropped silently."""
     ids = list(dict.fromkeys(str(i) for i in ids if str(i).strip()))
     if not ids:
@@ -112,15 +119,15 @@ def broadcast(ids: list[str], text: str, user: str) -> dict:
     sent, skipped = [], []
     for sid in ids:
         try:
-            st = _live(sid)
+            st = _live(sid, user, cfg, "see")
             owner = str(st.get("owner") or session.current_user())
-            if owner != user:
+            if not fleet.can(user, "send", st, cfg):
                 skipped.append({"id": sid, "reason": f"not yours (owner {owner})"})
                 continue
-            send(sid, text, user)
+            send(sid, text, user, cfg)
             sent.append(sid)
         except ConfigError as ex:
-            skipped.append({"id": sid, "reason": str(ex)})
+            skipped.append({"id": sid, "reason": str(ex) if not isinstance(ex, fleet.AccessError) else f"unknown session {sid}"})
         except Exception as ex:                           # noqa: BLE001 - one failing session must not stop the others
             skipped.append({"id": sid, "reason": redact(f"failed: {ex}"[:200])})
     return {"sent": sent, "skipped": skipped}

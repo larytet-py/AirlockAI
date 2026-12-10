@@ -18,6 +18,7 @@ from .audit import Audit
 from .config import (HOME, ConfigError, claude_token_status, load_config, parse_kv, remove_claude_oauth_token,
                      save_claude_oauth_token)
 from .patterns import PatternError
+from .ui_roles import arrange, filter_bar, header_row, norm_group, norm_who
 from .ui_kit import KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, edit_name, kebab, kit_tail, menu, mi_act, mi_post, post_btn
 
 SID = re.compile(r"^[a-f0-9]{6,32}$")
@@ -107,7 +108,7 @@ def tool_counts(sid: str) -> tuple[int, int]:
     return calls, writes
 
 
-def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -> None:
+def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, guard, as_user) -> None:
     from .ui import NODE_NAME_PATTERN, prune_button, session_dead, session_row
     from .ui_access import make_access
     e = html.escape
@@ -147,7 +148,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
     def env_rows(cfg) -> str:
         registered = E.environments(cfg)
         templates = (cfg.defaults or {}).get("links", {}) or {}
-        gw = [s for s in session.list_sessions() if s.get("mode") == "gateway"]
+        gw = [s for s in fleet.visible(cfg, fleet.acting(), session.list_sessions()) if s.get("mode") == "gateway"]
         rows = ""
         for i, env in enumerate(registered):
             n, q = env.name, quote(env.name)
@@ -200,12 +201,14 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
         return (f'<form method=post action="/prod/envs/{e(env.name)}/tools" class=add>{rows}<button class="btn primary mini">Save tools</button> '
                 f'<button type=button class="btn mini" data-hide=tools{i}>Cancel</button></form>')
 
-    def session_rows() -> str:
+    def session_rows(who: str = "all", group: str = "") -> str:
         out = ""
-        frs = {r.id: r for r in fleet.collect(load_config(config_path), detached=True, mode="gateway")}
-        for s in session.list_sessions():
-            if s.get("mode") != "gateway":
-                continue
+        cfg, me = load_config(config_path), fleet.acting()
+        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="gateway")}
+        mine = [s for s in fleet.visible(cfg, me, session.list_sessions()) if s.get("mode") == "gateway"]
+        for head, s in arrange(mine, who, group, me):
+            if head is not None:
+                out += header_row(head)
             sid = s["id"]
             calls, writes = tool_counts(sid)
             metrics = (f'<span class="meta row"><span><b>{calls}</b> calls</span><span><b>{writes}</b> writes</span>'
@@ -226,11 +229,12 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
 
     # ------------------------------------------------------------------ pages
     @app.get("/prod", response_class=HTMLResponse)
-    def prod_page(error: str = "", info: str = ""):
+    def prod_page(error: str = "", info: str = "", who: str = "", group: str = ""):
+        who, group = norm_who(who), norm_group(group)
         cfg = load_config(config_path)
         ctx = "".join(f'<option value="{e(c)}">' for c in E.kubectl_contexts())
         checks = " ".join(f'<label><input type=checkbox name="on_{t}" value=1 {"checked" if t == "kubernetes" else ""}> {t}</label>' for t in sorted(E.TOOLS))
-        gw = [s for s in session.list_sessions() if s.get("mode") == "gateway"]
+        gw = [s for s in fleet.visible(cfg, fleet.acting(), session.list_sessions()) if s.get("mode") == "gateway"]
         env_bar = bulk_bar("env", "cluster", "clusters", [
             bar_btn("Start session", "ebulk", "/prod/sessions", need="up", only=True, labeln="Start {n} sessions", primary=True,
                     busy="Starting…", start=True),
@@ -240,10 +244,11 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
             bar_btn("Stop only", "psbulk", "/prod/sessions/bulk-stop", need="live", only=True),
             bcast_field("psbulk")])
         body = PAGE.format(base_css=base_css, css=CSS, kit_css=KIT_CSS, kit=kit_tail(), nav=nav_html("prod"), error=e(error), info=e(info),
-                           envrows=env_rows(cfg), ctx_options=ctx, tool_checks=checks, waiting=access["waiting"](), sessions=session_rows(),
+                           envrows=env_rows(cfg), ctx_options=ctx, tool_checks=checks, waiting=access["waiting"](), sessions=session_rows(who, group),
                            patterns=access["fragment"](), access_css=access["css"], access_js=access["js"], env_bar=env_bar, sess_bar=sess_bar,
                            sess_hint=f'{sum(1 for s in gw if s["status"] == "running")} running',
                            prune=prune_button("/prod/sessions/prune", sum(1 for s in gw if session_dead(s))))
+        body = body.replace("<div class=tablewrap><table id=sess", filter_bar("/prod", who, group) + "<div class=tablewrap><table id=sess", 1)
         return tab_response(body)
 
     @app.get("/api/prod/stats")
@@ -264,6 +269,8 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
     def audit_page(sid: str):
         if not SID.match(sid):
             raise HTTPException(404)
+        if (HOME / "audit" / f"{sid}.jsonl").exists() and session.state_path(sid).exists():
+            guard.session("peek", sid)        # the audit of a session is read like its terminal
         f = HOME / "audit" / f"{sid}.jsonl"
         if not f.exists():
             raise HTTPException(404)
@@ -431,13 +438,15 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
             cfg = load_config(config_path)
         except (ConfigError, RuntimeError) as ex:
             return RedirectResponse("/prod?error=" + quote(str(ex)), status_code=303)
-        return start_async([(n, lambda n=n: gwsession.start_gateway_session(cfg, config_path, n)) for n in names], "/prod")
+        me = guard.starter(cfg)
+        return start_async([(n, lambda n=n: as_user(me, gwsession.start_gateway_session, cfg, config_path, n, fleet={"owner": me}))
+                            for n in names], "/prod")
 
-    def ids(ssel):
+    def ids(ssel, action: str = "stop"):
         if not all(SID.match(x) for x in ssel):
             raise HTTPException(404)
-        for x in ssel:
-            if session.load_state(x).get("mode") != "gateway":
+        for st in guard.sessions(action, ssel):      # 404 for a missing or hidden session, 403 for one the user may not act on
+            if st.get("mode") != "gateway":
                 raise HTTPException(404)
         return ssel
 
@@ -469,12 +478,13 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
     def kube_refresh(sid: str):
         if not SID.match(sid):
             raise HTTPException(404)
+        guard.session("send", sid)
         return back(lambda: gwsession.refresh_kube(load_config(config_path), sid))
 
     @app.post("/prod/sessions/prune")
     def prune():
         def go():
-            dead = session.dead_sessions("gateway")
+            dead = guard.stoppable(session.dead_sessions("gateway"))
             left = session.remove_many(load_config(config_path), dead) if dead else []
             if left:
                 raise ConfigError("removed. Access may remain on: " + ", ".join(left) + " (run airlock sweep once reachable)")

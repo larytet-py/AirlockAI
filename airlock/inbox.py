@@ -94,9 +94,28 @@ def _owner(st: dict) -> str:
     return redact(str(st.get("owner") or session.current_user()))
 
 
-def _approvals(now: float) -> list[Item]:
+def proposal_state(session_id: str) -> dict | None:
+    """The state record of the session a proposal came from; None for a proposal without one or whose session is gone."""
+    try:
+        return session.load_state(session_id) if session_id else None
+    except (ConfigError, ValueError, OSError):
+        return None
+
+
+def proposal_allowed(cfg: Config | None, user: str, action: str, session_id: str) -> bool:
+    """GOV-1 for an access proposal: it follows the session that made it. One without a session (or whose session is gone) belongs
+    to the operators; in single-user mode everyone may."""
+    if not fleet.restricted(cfg):
+        return True
+    st = proposal_state(session_id)
+    return fleet.is_operator(user, cfg) if st is None else fleet.can(user, action, st, cfg)
+
+
+def _approvals(now: float, cfg: Config | None, user: str) -> list[Item]:
     out = []
     for s in gwsession.gateway_sessions():
+        if not fleet.can(user, "see", s, cfg):
+            continue
         for a in list_approvals(gwsession.inbox(s["id"])):
             ts = a.get("ts") if isinstance(a.get("ts"), (int, float)) else now
             out.append(Item(id=approval_id(s["id"], str(a.get("id", ""))), kind="approval", session=s["id"], owner=_owner(s),
@@ -106,12 +125,14 @@ def _approvals(now: float) -> list[Item]:
     return out
 
 
-def _proposals(now: float, store: PatternStore | None) -> list[Item]:
+def _proposals(now: float, store: PatternStore | None, cfg: Config | None, user: str) -> list[Item]:
     out = []
     st = store or PatternStore()
     PR.import_inboxes(st)
     for p in st.proposals("pending"):
         prop = p["proposal"]
+        if not proposal_allowed(cfg, user, "see", prop.session or ""):
+            continue
         names = {iid: (it.route.key if k == "route" else it.pattern.name if k == "query" else it.pattern) for iid, k, it in prop.items()}
         owner = prop.by
         if prop.session:
@@ -146,8 +167,9 @@ def _done(cfg: Config | None, user: str | None, now: float) -> list[Item]:
 def items(cfg: Config | None = None, user: str | None = None, *, store: PatternStore | None = None) -> list[Item]:
     """Everything waiting for a human, oldest first. A source that fails (a damaged store) is skipped, never the whole list."""
     now = time.time()
+    user = user or fleet.acting()
     out: list[Item] = []
-    for part in (lambda: _approvals(now), lambda: _proposals(now, store), lambda: _done(cfg, user, now)):
+    for part in (lambda: _approvals(now, cfg, user), lambda: _proposals(now, store, cfg, user), lambda: _done(cfg, user, now)):
         try:
             out += part()
         except Exception:      # noqa: BLE001 - one broken source must not hide the others
@@ -157,6 +179,12 @@ def items(cfg: Config | None = None, user: str | None = None, *, store: PatternS
 
 def count(cfg: Config | None = None, user: str | None = None) -> int:
     return len(items(cfg, user))
+
+
+def waiting_count(cfg: Config | None = None, user: str | None = None, *, store: PatternStore | None = None) -> int:
+    """Blocked calls plus pending proposal items the user may see (the PROD tab badge): cheap, no docker call."""
+    now, user = time.time(), user or fleet.acting()
+    return len(_approvals(now, cfg, user)) + len(_proposals(now, store, cfg, user))
 
 
 def snapshot(cfg: Config | None = None, user: str | None = None) -> dict:
@@ -177,6 +205,14 @@ def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None,
         raise ConfigError("decision is approved, rejected, session or seen")
     kind, a, b = parse_id(item_id)
     tool = ""
+    if kind != "proposal":           # GOV-1: the role is checked before anything else is said about the item
+        want = "decide" if kind == "approval" else "see"
+        try:
+            fleet.require(cfg, user, want, a)
+        except fleet.AccessError as ex:
+            if ex.status == 404:
+                raise ConfigError("unknown inbox item") from None
+            raise
     if kind == "approval":
         if dec not in APPROVAL_DECISIONS:
             raise ConfigError("an approval is approved, rejected or session")
@@ -201,8 +237,10 @@ def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None,
         PR.import_inboxes(st)               # a proposal still queued in a session inbox is decidable too
         rec = st.proposal(a)
         row = next((i for i in rec["items"] if i["item_id"] == b), None) if rec else None
-        if row is None:
+        if row is None or not proposal_allowed(cfg, user, "see", rec["proposal"].session or ""):
             raise ConfigError("unknown inbox item")
+        if not proposal_allowed(cfg, user, "decide", rec["proposal"].session or ""):
+            raise fleet.AccessError(f"{user} may not decide this item", 403)
         if row["decision"] != "pending":
             raise ConfigError(f"already {row['decision']}")
         tool = f"{row['kind']}: {b}"

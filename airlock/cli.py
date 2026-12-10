@@ -109,11 +109,18 @@ def cmd_run(a, cfg) -> int:
     return r.rc
 
 
+def _require(cfg, action: str, sid: str) -> None:
+    """GOV-1 for the CLI: the acting user is the controller's own user ($AIRLOCK_USER, else the OS user). A refusal is an error."""
+    from . import fleet
+    fleet.require(cfg, session.current_user(), action, sid)
+
+
 def cmd_session(a, cfg) -> int:
     if a.action == "name":
         from . import sshaccess
         if not a.id:
             raise ConfigError("usage: airlock session name ID [NAME]  (empty NAME clears it)")
+        _require(cfg, "rename", a.id)
         nm = sshaccess.set_name(a.id, " ".join(a.command))
         print(f"session {a.id}: " + (f"named {nm}; ssh {nm}" if nm else "name cleared"))
         return 0
@@ -133,12 +140,14 @@ def cmd_session(a, cfg) -> int:
         print(f"egress allowlist: {', '.join(st['allow'])}")
         print(f"attach: airlock session attach {st['id']}")
     elif a.action == "stop":
+        _require(cfg, "stop", a.id)
         st = session.stop_session(cfg, a.id)
         print(f"session {a.id}: {st['status']}")
         for p in st["needs_cleanup"]:
             print(f"  needs cleanup on {p['node']}: {p['error']}")
         return 1 if st["needs_cleanup"] else 0
     elif a.action == "rm":
+        _require(cfg, "stop", a.id)
         if a.force:
             for p in session.discard_session(a.id):
                 print(f"  not removed on {p['node']} (may remain): {p['error']}. Run `airlock sweep` once it is reachable")
@@ -146,7 +155,9 @@ def cmd_session(a, cfg) -> int:
             session.delete_session(a.id)
         print(f"session {a.id} removed" + (" (forced)" if a.force else ""))
     elif a.action == "prune":
-        print("removed:", ", ".join(session.prune_sessions()) or "nothing")
+        from . import fleet
+        me = session.current_user()
+        print("removed:", ", ".join(session.prune_sessions(lambda st: fleet.can(me, "stop", st, cfg))) or "nothing")
     elif a.action == "kube-refresh":
         from . import gwsession
         if not a.id:
@@ -376,15 +387,27 @@ def cmd_stats(a, cfg) -> int:
     return 0
 
 
+def inbox_state(sid: str) -> dict | None:
+    try:
+        return session.load_state(sid)
+    except Exception:   # noqa: BLE001
+        return None
+
+
 def cmd_approvals(a, cfg) -> int:
     from . import gwsession
     if a.action == "list":
+        from . import fleet
+        me = session.current_user()
         for x in gwsession.pending_approvals():
+            if not fleet.can(me, "see", {"id": x["session"], **(inbox_state(x["session"]) or {})}, cfg):
+                continue
             print(f"{x['session']}/{x['id']}  {x['environment']:12} {x['tool']:28} {x['risk']:12} {x['args']}")
         return 0
     if len(a.args) != 1 or "/" not in a.args[0]:
         raise ConfigError("usage: airlock approvals approve|reject|session SESSION/ID")
     sid, aid = a.args[0].split("/", 1)
+    _require(cfg, "decide", sid)
     gwsession.decide(sid, aid, {"approve": "approved", "reject": "rejected", "session": "session"}[a.action])
     print("recorded")
     return 0
@@ -422,7 +445,7 @@ def cmd_peek(a, cfg) -> int:
     """The last lines of a session's terminal without attaching (docs/fleet/FLEET_SRS.md INT-2); redacted, no escape sequences."""
     from . import peek
     sid = _session_id(a.session)
-    text = peek.peek(sid, a.lines)
+    text = peek.peek(sid, a.lines, user=session.current_user(), cfg=cfg)
     if a.json:
         print(json.dumps({"id": sid, "lines": a.lines, "text": text}, indent=2))
     else:
@@ -434,7 +457,7 @@ def cmd_send(a, cfg) -> int:
     """Type text into a session's terminal and press Enter (INT-3); audited with the acting user."""
     from . import peek
     sid = _session_id(a.session)
-    peek.send(sid, " ".join(a.text), session.current_user())
+    peek.send(sid, " ".join(a.text), session.current_user(), cfg)
     print(f"sent to {sid}")
     return 0
 

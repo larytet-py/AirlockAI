@@ -1,6 +1,7 @@
 """Sandbox sessions (SPEC 4 Mode 1): per-session key, egress allowlist, agent container, mandatory cleanup."""
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import ipaddress
 import json
@@ -155,7 +156,9 @@ def load_state(sid: str) -> dict:
 def save_state(st: dict) -> None:
     p = state_path(st["id"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(st, indent=2))
+    tmp = p.with_name(p.name + ".tmp")           # atomic: a concurrent reader (the limit check of a parallel start) never sees half a file
+    tmp.write_text(json.dumps(st, indent=2))
+    os.replace(tmp, p)
 
 
 def list_sessions() -> list[dict]:
@@ -166,6 +169,14 @@ def list_sessions() -> list[dict]:
         except (OSError, ValueError):
             continue   # a half-written or damaged record must not hide the other sessions
     return out
+
+
+ACTING: contextvars.ContextVar[str | None] = contextvars.ContextVar("airlock_acting_user", default=None)
+
+
+def audit_user() -> str:
+    """The user to write into the audit of a state-changing action: the user of the web request being served, else the OS user."""
+    return ACTING.get() or current_user()
 
 
 def current_user() -> str:
@@ -317,19 +328,23 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
     if not nodes:
         raise ConfigError("a session needs at least one node")
     nodeaccess.require_login()
+    from . import fleet as fleetmod
+    ff = fleet_fields(**(fleet or {}))
     sid = secrets.token_hex(4)
-    d = SESSIONS / sid
-    d.mkdir(parents=True)
-    ws = HOME / "workspaces" / sid
-    ws.mkdir(parents=True)
-    audit = Audit(sid)
-    st = {"id": sid, "status": "starting", "mode": "sandbox", "nodes": node_names, "image": image,
-          "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],
-          **fleet_fields(**(fleet or {})),
-          # snapshot (references only, no secrets): lets stop revoke access even if the node vanished from the config
-          "node_specs": {n.name: n.model_dump(mode="json", exclude_none=True) for n in nodes}}
-    save_state(st)
-    audit.log("controller", "session.start", node=nodes, nodes=node_names)
+    with fleetmod.START_LOCK:       # LIF-7: the limit check and the record of the new session are one step
+        fleetmod.check_start(cfg, ff["owner"], node_names)
+        d = SESSIONS / sid
+        d.mkdir(parents=True)
+        ws = HOME / "workspaces" / sid
+        ws.mkdir(parents=True)
+        audit = Audit(sid)
+        st = {"id": sid, "status": "starting", "mode": "sandbox", "nodes": node_names, "image": image,
+              "workspace": str(ws), "started_at": time.time(), "containers": [], "networks": [], "needs_cleanup": [],
+              **ff,
+              # snapshot (references only, no secrets): lets stop revoke access even if the node vanished from the config
+              "node_specs": {n.name: n.model_dump(mode="json", exclude_none=True) for n in nodes}}
+        save_state(st)
+    audit.log("controller", "session.start", node=nodes, nodes=node_names, user=ff["owner"])
     try:
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"airlock:{sid}", "-f", str(d / "id_ed25519")],
                        check=True)
@@ -437,7 +452,7 @@ def stop_session(cfg: Config, sid: str) -> dict:
     for f in d.glob("claude-credentials.json"):
         f.unlink()
     save_state(st)
-    audit.log("controller", "session." + st["status"], **_audit_nodes(st), pending=pending)
+    audit.log("controller", "session." + st["status"], **_audit_nodes(st), pending=pending, user=audit_user())
     sshaccess.write_config()
     return st
 
@@ -447,6 +462,7 @@ def delete_session(sid: str) -> None:
     st = load_state(sid)
     if st["status"] != "stopped":
         raise ConfigError(f"session {sid} is {st['status']}: stop it first so the node access is revoked")
+    Audit(sid).log("controller", "session.deleted", **_audit_nodes(st), user=audit_user())
     shutil.rmtree(SESSIONS / sid)
     shutil.rmtree(st.get("workspace") or "", ignore_errors=True)
 
@@ -468,7 +484,7 @@ def discard_session(sid: str) -> list[dict]:
         docker("rm", "-f", c, check=False)
     for n in st.get("networks", []):
         docker("network", "rm", n, check=False)
-    Audit(sid).log("controller", "session.discarded", **_audit_nodes(st), forced=True, node_access_may_remain=left)
+    Audit(sid).log("controller", "session.discarded", **_audit_nodes(st), forced=True, node_access_may_remain=left, user=audit_user())
     shutil.rmtree(SESSIONS / sid)
     shutil.rmtree(st.get("workspace") or "", ignore_errors=True)
     sshaccess.write_config()
@@ -519,10 +535,11 @@ def dead_sessions(mode: str = "sandbox") -> list[str]:
     return [s["id"] for s in list_sessions() if s.get("mode", "sandbox") == mode and dead(s)]
 
 
-def prune_sessions() -> list[str]:
+def prune_sessions(allowed=None) -> list[str]:
+    """Delete every stopped session (`allowed(state)` narrows it to the ones the caller may remove)."""
     done = []
     for st in list_sessions():
-        if st["status"] == "stopped":
+        if st["status"] == "stopped" and (allowed is None or allowed(st)):
             delete_session(st["id"])
             done.append(st["id"])
     return done

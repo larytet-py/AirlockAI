@@ -17,7 +17,8 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from . import access as A
 from . import envs as E
-from . import gwsession
+from . import fleet, gwsession
+from . import inbox as IB
 from . import proposals as PR
 from . import usage
 from .config import ConfigError, load_config
@@ -151,8 +152,11 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
     def proposals_html(st: PatternStore, cfg) -> str:
         """New access agents ask for: one card per item."""
         out = ""
+        me = fleet.acting()
         for pr in st.proposals("pending"):
             prop: A.Proposal = pr["proposal"]
+            if not IB.proposal_allowed(cfg, me, "see", prop.session or ""):     # GOV-1: another user's private session
+                continue
             items = {i["item_id"]: i for i in pr["items"]}
             who = f'session {e(prop.session)}' if prop.session else e(prop.by)
             for iid, kind, it in prop.items():
@@ -215,7 +219,10 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
     def calls_html() -> str:
         """Mutating calls blocked in a running session until a human decides (one call, or the tool for the session)."""
         out = ""
+        cfg, me = load_config(config_path), fleet.acting()
         for a in gwsession.pending_approvals():
+            if not fleet.can(me, "see", IB.proposal_state(a["session"]) or {"id": a["session"]}, cfg):
+                continue
             risk = "write" if a["risk"] in ("write", "") else a["risk"]
             out += (f'<div class=card><div class=body><div><b>{e(a["tool"])}</b> '
                     f'<span class="chip c-warn"><span class=dot></span><span class=t>{e(risk)}, agent is waiting</span></span></div>'
@@ -238,8 +245,7 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
 
     def waiting_count() -> int:
         st = store()
-        PR.import_inboxes(st)
-        return len(gwsession.pending_approvals()) + sum(1 for p in st.proposals("pending") for i in p["items"] if i["decision"] == "pending")
+        return IB.waiting_count(load_config(config_path), store=st)
 
     def prod_fragment() -> str:
         st = store()
@@ -268,10 +274,24 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
                 raise ConfigError("select at least one item")
             if action not in ("approve", "session", "reject"):
                 raise ConfigError("unknown action")
-            for v in calls:   # a blocked call: once, for the session, or not at all
+            cfg0, me = load_config(config_path), fleet.acting()
+            for v in calls:   # a blocked call: once, for the session, or not at all (GOV-1: decide)
                 sid, _, aid = v.partition(":")
                 if not re.fullmatch(r"[a-f0-9]{6,32}", sid):
                     raise ConfigError("bad session id")
+                try:
+                    fleet.require(cfg0, me, "decide", sid)
+                except fleet.AccessError as ex:
+                    raise HTTPException(ex.status, str(ex)) from None
+            for v in sel:     # a proposal item follows the session that made it
+                rec0 = store().proposal(v.partition(":")[0])
+                psid = rec0["proposal"].session if rec0 else ""
+                if rec0 is None or not IB.proposal_allowed(cfg0, me, "see", psid or ""):
+                    raise HTTPException(404, "unknown item")
+                if not IB.proposal_allowed(cfg0, me, "decide", psid or ""):
+                    raise HTTPException(403, f"{me} may not decide this item")
+            for v in calls:
+                sid, _, aid = v.partition(":")
                 gwsession.decide(sid, aid, {"approve": "approved", "session": "session", "reject": "rejected"}[action])
             if action == "session":
                 action_p = "approve"   # proposals have no session scope: an approval is per environment
@@ -284,11 +304,18 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
             st, cfg = store(), load_config(config_path)
             for pid, iids in by_pid.items():
                 PR.decide(st, cfg, pid, approve=iids if action_p == "approve" else [], reject=iids if action_p == "reject" else [],
-                          note=note, by="ui", secrets=secrets)
+                          note=note, by=me, secrets=secrets)
         return back(go, "/prod#waiting")
 
     @app.post("/prod/proposals/{pid}/{iid}/edit")
     def proposal_edit(pid: str, iid: str, template: str = Form(...), params: str = Form("")):
+        rec0, cfg0, me = store().proposal(pid), load_config(config_path), fleet.acting()
+        psid = rec0["proposal"].session if rec0 else ""
+        if rec0 is not None and not IB.proposal_allowed(cfg0, me, "see", psid or ""):
+            raise HTTPException(404, "unknown proposal item")
+        if rec0 is not None and not IB.proposal_allowed(cfg0, me, "decide", psid or ""):
+            raise HTTPException(403, f"{me} may not edit this item")
+
         def go():
             st, cfg = store(), load_config(config_path)
             rec = st.proposal(pid)

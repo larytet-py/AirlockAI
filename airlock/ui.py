@@ -21,10 +21,11 @@ from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import awsimport, fleet, inbox, nodeaccess, nodestats, session, sources, sshaccess
+from .ui_roles import (SHARED_HOST_NOTICE, Guard, arrange, filter_bar, header_row, norm_group, norm_who, quotas_html)
 from .ui_kit import (KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, copy_pill, edit_name, kebab, kit_tail, menu, mi_act, mi_link, mi_post,
                      post_btn)
 from .audit import Audit
-from .config import (ConfigError, resolve_env_user, add_node, claude_token_status, load_config, node_login_status, node_spec,
+from .config import (ConfigError, resolve_env_user, add_node, set_fleet_limit, claude_token_status, load_config, node_login_status, node_spec,
                      parse_kv, parse_list, remove_claude_oauth_token, remove_node_login, save_claude_oauth_token, save_node_login)
 
 e = html.escape
@@ -187,24 +188,20 @@ def prune_button(action: str, dead: int) -> str:
 def nav_html(active: str) -> str:
     """Left tab strip: EC2 (Mode 1, sandbox), PROD (Mode 2, gateway), Settings. Badges count running sessions of each mode;
     PROD also shows how many items wait for an approval."""
-    live = [s for s in session.list_sessions() if s["status"] in ("running", "starting")]
+    cfg, user = fleet.CFG.get(), fleet.acting()
+    live = [s for s in fleet.visible(cfg, user, session.list_sessions()) if s["status"] in ("running", "starting")]
     n_prod = sum(1 for s in live if s.get("mode") == "gateway")
     n_ec2 = len(live) - n_prod
 
     def badge(n):
         return f'<span class=badge title="running sessions">{n}</span>' if n else ""
-    try:   # items in the PROD tab's "Waiting for you": blocked calls and proposal items
-        from . import gwsession, proposals
-        from .patternstore import PatternStore
-        st = PatternStore()
-        proposals.import_inboxes(st)
-        waiting = len(gwsession.pending_approvals()) + sum(
-            1 for p in st.proposals("pending") for i in p["items"] if i["decision"] == "pending")
+    try:   # items in the PROD tab's "Waiting for you": blocked calls and proposal items (only those the user may see)
+        waiting = inbox.waiting_count(cfg, user)
     except Exception:
         waiting = 0
     wait = f'<span class="badge wait" title="waiting for your approval">{waiting} waiting</span>' if waiting else ""
     try:   # the Needs-you inbox: approvals, proposal items and finished-unseen sessions of every session
-        need = inbox.count()
+        need = inbox.count(cfg, user)
     except Exception:
         need = 0
     needs = f'<span id=inbox-badge class="badge wait" title="items waiting for you">{need}</span>' if need else ""
@@ -264,6 +261,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
     app = FastAPI(title="AirlockAI")
     token = ui_token or secrets.token_urlsafe(32)
     app.state.ui_token = token
+    guard = Guard(config_path)
     e = html.escape
     loopback = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
 
@@ -271,7 +269,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         return bool(value) and hmac.compare_digest(value.encode(), token.encode())
 
     @app.middleware("http")
-    async def guard(request, call_next):
+    async def ui_guard(request, call_next):
         from fastapi.responses import PlainTextResponse
         if not LOOPBACK_HOST.match(request.headers.get("host", "")):
             return PlainTextResponse("host not allowed", status_code=421)  # DNS rebinding: the page's origin is not ours
@@ -290,7 +288,18 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
             return resp
         if not has_token(request.cookies.get(UI_COOKIE)):
             return PlainTextResponse("not signed in: open the URL that `airlock ui` printed (it carries a one-time token)", status_code=401)
-        resp = await call_next(request)
+        # GOV-2: who is acting. The header named by fleet.user_header is trusted only when that key is configured.
+        try:
+            rcfg = load_config(config_path)
+            who = fleet.acting_user(request, rcfg)
+        except Exception:   # noqa: BLE001 - a broken config is reported by the page itself, the identity falls back to the OS user
+            rcfg, who = None, session.current_user()
+        t1, t2 = session.ACTING.set(who), fleet.CFG.set(rcfg)
+        try:
+            resp = await call_next(request)
+        finally:
+            session.ACTING.reset(t1)
+            fleet.CFG.reset(t2)
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("Referrer-Policy", "same-origin")  # not no-referrer: that makes browsers send Origin: null on our own form POSTs
@@ -298,16 +307,18 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         return resp
 
     @app.get("/", response_class=HTMLResponse)
-    def index(request: Request, error: str = "", tab: str = "", info: str = ""):
+    def index(request: Request, error: str = "", tab: str = "", info: str = "", who: str = "", group: str = ""):
         if tab != "ec2" and request.cookies.get("airlock_tab") == "prod":
-            return RedirectResponse("/prod" + (f"?error={quote(error)}" if error else ""), status_code=303)
-        resp = HTMLResponse(ec2_page(error, info))
+            q = "&".join(x for x in (f"error={quote(error)}" if error else "", f"who={quote(who)}" if who else "", f"group={quote(group)}" if group else "") if x)
+            return RedirectResponse("/prod" + (f"?{q}" if q else ""), status_code=303)
+        resp = HTMLResponse(ec2_page(error, info, norm_who(who), norm_group(group)))
         resp.set_cookie("airlock_tab", "ec2", samesite="strict")
         return resp
 
-    def ec2_page(error: str = "", info: str = "") -> str:
+    def ec2_page(error: str = "", info: str = "", who: str = "all", group: str = "") -> str:
         cfg = load_config(config_path)
-        all_sessions = session.list_sessions()
+        me = fleet.acting()
+        all_sessions = fleet.visible(cfg, me, session.list_sessions())     # GOV-1: what the user may not see is absent
         sandbox = [s for s in all_sessions if s.get("mode") != "gateway"]   # production sessions live in the PROD tab only
         rows = ""
         for n in cfg.nodes:
@@ -351,8 +362,10 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         if not rows:
             rows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No nodes yet. Add one, or import your AWS instances.</tr>'
         srows = ""
-        frs = {r.id: r for r in fleet.collect(cfg, detached=True, mode="sandbox")}
-        for s in sandbox:
+        frs = {r.id: r for r in fleet.collect(cfg, me, detached=True, mode="sandbox")}
+        for head, s in arrange(sandbox, who, group, me):
+            if head is not None:
+                srows += header_row(head)
             metrics = ('<div class="meta row"><span>cpu <b data-f=cpu>-</b></span><span>mem <b data-f=mem>-</b></span>'
                        '<span>ws <b data-f=workspace>-</b></span></div>')
             srows += session_row(s, kind="sess", form="sbulk", rm="/sessions/bulk-remove", stop="/sessions/bulk-stop", metrics=metrics,
@@ -380,7 +393,8 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         return PAGE.format(nodes=rows, sessions=srows, error=e(error), info=e(info), aws_link=aws_link, nav=nav_html("ec2"), base_css=BASE_CSS,
                            kit_css=KIT_CSS, kit=kit_tail(), node_hint=f"{len(cfg.nodes)} node{'s' if len(cfg.nodes) != 1 else ''}",
                            sess_hint=f"{n_run} running", prune=prune_button("/sessions/prune", sum(1 for s in sandbox if session_dead(s))),
-                           node_bar=node_bar, sess_bar=sess_bar)
+                           node_bar=node_bar, sess_bar=sess_bar).replace("<div class=tablewrap><table id=sess", filter_bar("/?tab=ec2", who, group)
+                                                                                           + "<div class=tablewrap><table id=sess", 1)
 
     SETTINGS = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AirlockAI - Settings</title>
 <style>{base_css}{kit_css}body{{font:14px system-ui;margin:0}}
@@ -402,6 +416,8 @@ Anything inside a mounted folder (a <code>.env</code> file, for example) is visi
 <form method=post action=/settings/sources class="add inline"><input type=hidden name=action value=add><input name=path id=srcpath placeholder="~/myproject" size=36 required aria-label="Folder path">
 <button type=button class=btn onclick="pickFolder()">Browse&hellip;</button>
 <select name=mode aria-label=Mode><option value=ro>read-only<option value=rw>read-write (EC2)</select> <button class="btn primary">Add folder</button></form>
+<h2>Shared host <span class=hint>what the console enforces</span></h2><p class=hint id=shared-host-notice>{shared_notice}</p>
+{quotas_box}
 <h2>Access</h2><div class=hint>Approved routes and query patterns live on their own page: <a class=lnk href=/settings/access>Access &rarr;</a></div>
 {picker}{kit}</main>"""
 
@@ -514,7 +530,32 @@ function pickFolder(start){
                          '<input type=password name=password autocomplete=off required size=30 placeholder="password (also the sudo password)" aria-label=Password>'
                          '<button class="btn primary">Keep in memory</button> <button type=button class=btn data-hide=loginform>Cancel</button></form>')
         return SETTINGS.format(base_css=BASE_CSS, kit_css=KIT_CSS, kit=kit_tail(), nav=nav_html("settings"), error=e(error), auth_box=auth_box,
-                               login_box=login_box, src_rows=src_rows(), picker=PICKER)
+                               login_box=login_box, src_rows=src_rows(), picker=PICKER, shared_notice=e(SHARED_HOST_NOTICE),
+                               quotas_box=quotas_html(load_config(config_path), fleet.acting()))
+
+    def edit_quota(kind: str, name: str, limit: str) -> dict:
+        """NOD-4: operators only (in single-user mode, the one user). Persisted into the config file; audited with the user."""
+        cfg = load_config(config_path)
+        me = guard.operator(cfg)
+        try:
+            n = int(limit) if str(limit).strip() else None
+        except ValueError:
+            raise ConfigError("the limit must be a whole number, or empty to remove it") from None
+        set_fleet_limit(config_path, kind, name.strip(), n)
+        Audit("settings").log("ui", "fleet.quota", user=me, limit_kind=kind, name=name.strip() if kind != "default" else "", limit=n)
+        return {"ok": True, "kind": kind, "name": name.strip(), "limit": n, "user": me}
+
+    @app.post("/settings/quotas")
+    def settings_quotas(kind: str = Form(...), name: str = Form(""), limit: str = Form("")):
+        return back(lambda: edit_quota(kind, name, limit), "/settings")
+
+    @app.post("/api/fleet/quotas")
+    def api_quotas(kind: str = Form(...), name: str = Form(""), limit: str = Form("")):
+        """Form fields: kind (user | node | default), name, limit (empty removes). 403 unless the acting user is an operator."""
+        try:
+            return edit_quota(kind, name, limit)
+        except ConfigError as ex:
+            return JSONResponse({"error": str(ex)}, status_code=400)
 
     @app.post("/settings/sources")
     def settings_sources(action: str = Form(...), path: str = Form(""), mode: str = Form("ro"), node: str = Form("")):
@@ -642,8 +683,8 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     def node_bulk_delete(sel: list[str] = Form([])):
         """Sessions on these nodes that are not doing anything are removed first, so a dead agent never pins a node."""
         def go():
-            stale = [sid for sid in session.dead_sessions("sandbox") + session.dead_sessions("gateway")
-                     if set(session.load_state(sid)["nodes"]) & set(sel)]
+            stale = guard.stoppable([sid for sid in session.dead_sessions("sandbox") + session.dead_sessions("gateway")
+                                     if set(session.load_state(sid)["nodes"]) & set(sel)])
             left = session.remove_many(load_config(config_path), stale) if stale else []
             session.remove_nodes_checked(config_path, sel)
             if left:
@@ -679,28 +720,29 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
 
     @app.get("/api/sessions/stats")
     def sessions_stats():
-        return session.session_stats()
+        cfg, me = load_config(config_path), fleet.acting()
+        ok = {s["id"] for s in fleet.visible(cfg, me, session.list_sessions())}
+        return {k: v for k, v in session.session_stats().items() if k in ok}
 
     @app.get("/api/fleet")
-    def api_fleet(detached: int = 1):
+    def api_fleet(detached: int = 1, who: str = "all", group: str = ""):
         """Every session with its state, owner, flags and the summary (docs/fleet/FLEET_SRS.md API-1). Same token and Origin rules as every route.
-        `detached=0` skips the per-session tmux client count (one docker exec each) that sets the `detached` flag."""
-        return fleet.snapshot(load_config(config_path), detached=detached != 0)
+        `detached=0` skips the per-session tmux client count (one docker exec each) that sets the `detached` flag.
+        Rows the acting user may not see are absent (GOV-1). `who=mine` keeps the user's own sessions; `group=owner` adds `by_owner`."""
+        return fleet.snapshot(load_config(config_path), detached=detached != 0, who=norm_who(who), group=norm_group(group))
 
     @app.post("/sessions/{sid}/name")
     def session_name(sid: str, name: str = Form("")):
         if not re.match(r"^[a-f0-9]{6,32}$", sid):
             raise HTTPException(404)
-        try:
-            gw = session.load_state(sid).get("mode") == "gateway"
-        except ConfigError:
-            raise HTTPException(404)
+        gw = guard.session("rename", sid).get("mode") == "gateway"
         return back(lambda: sshaccess.set_name(sid, name), "/prod" if gw else "/")
 
     @app.post("/sessions/bulk-delete")
     def sessions_bulk_delete(ssel: list[str] = Form([])):
         if not all(re.match(r"^[a-f0-9]{6,32}$", x) for x in ssel):
             raise HTTPException(404)
+        guard.sessions("stop", ssel)
         return back(lambda: session.delete_many(ssel, load_config(config_path)))
 
     @app.post("/sessions/bulk-remove")
@@ -708,6 +750,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
         """One click: stop if needed, revoke node access, remove. Unreachable nodes do not block it; the leftover is listed."""
         if not all(re.match(r"^[a-f0-9]{6,32}$", x) for x in ssel):
             raise HTTPException(404)
+        guard.sessions("stop", ssel)
         return removed(lambda: session.remove_many(load_config(config_path), ssel))
 
     def removed(fn):
@@ -726,6 +769,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
             return back(lambda: (_ for _ in ()).throw(ConfigError("select at least one session")))
         if not all(re.match(r"^[a-f0-9]{6,32}$", x) for x in ssel):
             raise HTTPException(404)
+        guard.sessions("stop", ssel)
 
         def stop_all():
             cfg = load_config(config_path)
@@ -742,9 +786,14 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     def sessions_prune():
         """Remove every sandbox session that is not doing anything (stopped, stuck in cleanup, container gone)."""
         def go():
-            dead = session.dead_sessions("sandbox")
+            dead = guard.stoppable(session.dead_sessions("sandbox"))     # only what the user may remove
             return session.remove_many(load_config(config_path), dead) if dead else []
         return removed(go)
+
+    def as_user(user: str, fn, *a, **kw):
+        """Run `fn` as `user` in a start thread (threads do not inherit the request's context), so its audit rows carry the user."""
+        session.ACTING.set(user)
+        return fn(*a, **kw)
 
     def start_async(jobs: list, to: str, wait: float = 3.0):
         """Start sessions in background threads, so the table shows them as "starting… 12s" (UI_REFACTOR_SPEC 7.5). A start
@@ -778,11 +827,14 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
         if not nodes and not sel:
             return back(lambda: (_ for _ in ()).throw(ConfigError("select at least one node")))
         cfg = load_config(config_path)
+        me = guard.starter(cfg)
         groups = [nodes] if nodes else [[n] for n in dict.fromkeys(sel)]
-        return start_async([(", ".join(g), lambda g=g: session.start_session(cfg, g)) for g in groups], "/?tab=ec2")
+        return start_async([(", ".join(g), lambda g=g: as_user(me, session.start_session, cfg, g, fleet={"owner": me})) for g in groups],
+                           "/?tab=ec2")
 
     @app.post("/sessions/{sid}/stop")
     def stop(sid: str):
+        guard.session("stop", sid)
         session.stop_session(load_config(config_path), sid)
         return RedirectResponse("/", status_code=303)
 
@@ -802,6 +854,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
 
     @app.get("/sessions/{sid}/term", response_class=HTMLResponse)
     def term_page(sid: str, cmd: str = "shell"):
+        guard.session("send", sid)       # a terminal in the agent's container is as strong as send: owner and operators only
         running(sid)
         return TERM_PAGE.format(sid=sid, cmd=cmd if cmd in commands else "shell")
 
@@ -814,8 +867,10 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
             await ws.close(code=1008)
             return
         try:
+            wcfg = load_config(config_path)
+            fleet.require(wcfg, fleet.acting_user(ws, wcfg), "send", sid)
             running(sid)
-        except HTTPException:
+        except (HTTPException, fleet.AccessError, ConfigError):
             await ws.close(code=1008)
             return
         await ws.accept()
@@ -868,7 +923,7 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     from .ui_inbox import make_inbox
     from .ui_peek import make_peek
     from .ui_prod import make_prod
-    make_prod(app, config_path, nav_html, BASE_CSS, start_async)
-    make_inbox(app, config_path, nav_html, BASE_CSS)
-    make_peek(app, config_path, nav_html, BASE_CSS)
+    make_prod(app, config_path, nav_html, BASE_CSS, start_async, guard, as_user)
+    make_inbox(app, config_path, nav_html, BASE_CSS, guard)
+    make_peek(app, config_path, nav_html, BASE_CSS, guard)
     return app

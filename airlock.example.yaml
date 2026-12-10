@@ -39,6 +39,16 @@ nodes:
 # Fleet console (optional): how a session's state is judged, see README "Fleet state".
 # fleet:
 #   stuck_after_s: 900     # a working session silent this long is tagged "stuck"
+#   # Roles, visibility and limits for a controller shared by several people, see README "Roles and quotas".
+#   # Without users, user_header and default_visibility the console is single-user and everything is allowed.
+#   user_header: X-Remote-User        # trusted only behind a reverse proxy that sets it; else the OS user / $AIRLOCK_USER acts
+#   default_visibility: private       # private (owner and operators) | team (also viewers) | everyone
+#   users:
+#     olga: operator                  # may do everything on every session
+#     vera: viewer                    # may see and peek team/everyone sessions, nothing else
+#   max_sessions_per_user: 3          # concurrent sessions (running or starting)
+#   quotas: {bob: 5}                  # per-user override
+#   node_slots: {JohnTestApi: 4}      # concurrent sessions per node or gateway environment
 
 integrations:
   # Import my instances: `airlock nodes import-aws` (read-only ec2:DescribeInstances, matched on USER_NAME).

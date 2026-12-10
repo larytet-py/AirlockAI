@@ -12,7 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import inbox as IB
-from . import session
+from . import fleet
 from .config import ConfigError, load_config
 from .ui_kit import KIT_CSS, chip, kit_tail
 
@@ -63,7 +63,7 @@ def row_html(i: IB.Item) -> str:
             f'<td><div class=acts>{acts}</div></tr>')
 
 
-def make_inbox(app: FastAPI, config_path, nav_html, base_css: str) -> None:
+def make_inbox(app: FastAPI, config_path, nav_html, base_css: str, guard=None) -> None:
     @app.get("/inbox", response_class=HTMLResponse)
     def inbox_page(error: str = "", info: str = ""):
         its = IB.items(load_config(config_path))
@@ -98,7 +98,9 @@ def make_inbox(app: FastAPI, config_path, nav_html, base_css: str) -> None:
             return reply(409, {"error": q, "confirm_required": True, "question": q})
         try:
             cfg = load_config(config_path)
-            out = IB.decide(item_id, decision, session.current_user(), cfg=cfg, note=str(form.get("note", ""))[:500])
+            out = IB.decide(item_id, decision, fleet.acting(), cfg=cfg, note=str(form.get("note", ""))[:500])
+        except fleet.AccessError as ex:                       # 403: the user sees the item but may not decide it
+            return reply(ex.status, {"error": str(ex)})
         except ConfigError as ex:
             msg = str(ex)
             return reply(404 if msg.startswith("unknown") else 409 if msg.startswith("already") else 400, {"error": msg})

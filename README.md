@@ -263,6 +263,28 @@ The agent image runs `claude` inside a `tmux` session named `main` (the "claude"
 - **Detached**: `detached` is set on a live agent whose tmux has zero attached clients. It costs one `docker exec` per live session, so the EC2 and PROD pages and `GET /api/fleet` / `airlock fleet` compute it for the sessions they show (`?detached=0` skips it); the library call `fleet.collect()` does not unless asked.
 - **Keys** (ignored while a text field has focus): `j` `k` move, `x` tick, `Enter` open claude, `b` broadcast, `n` next session that is blocked or done, `1` to `4` EC2, PROD, Inbox, Settings, `?` help.
 
+### Roles and quotas
+
+Several people can share one controller host. Everything below is optional: **without a `fleet:` block with `users`, `user_header` or `default_visibility` the console is single-user and behaves exactly as before** (one user sees and does everything).
+
+```yaml
+fleet:
+  user_header: X-Remote-User        # only behind a reverse proxy that sets it and strips it from clients; else the OS user / $AIRLOCK_USER acts
+  default_visibility: private       # private (default) | team | everyone
+  users: {olga: operator, vera: viewer}
+  max_sessions_per_user: 3          # concurrent sessions (running or starting)
+  quotas: {bob: 5}                  # per-user override of the line above
+  node_slots: {JohnTestApi: 4}      # concurrent sessions on a node (or a gateway environment)
+```
+
+- **Who acts.** The header named by `fleet.user_header` is trusted only when that key is set; a missing header falls back to the controller's OS user (or `$AIRLOCK_USER`), a malformed one acts as a stranger. The acting user is written to the audit of every state-changing action (start, stop, remove, rename, send, broadcast, approve and reject, quota edit) as `user`.
+- **Roles, per session.** The *owner* started it and may do everything on it. An *operator* (`fleet.users`) may do everything on every session. A *viewer* (`fleet.users`) may see and peek a session whose visibility is `team` or `everyone`, and nothing else; viewers cannot start sessions. Anyone else is a *stranger* and may see and peek only `everyone` sessions. `private` (the default) means only the owner and the operators see the session. The actions are `see peek send stop kill decide rename`; removing a session counts as `stop`, opening the terminal and refreshing a token as `send`.
+- **Refusals.** A session the user may not see is a 404 "unknown session", the same answer as for a session that does not exist, on every page, API, peek, terminal, audit page and inbox item; one the user sees but may not act on is a 403 naming the role and the action. Rows the user may not see are absent from `/`, `/prod`, `/inbox`, `GET /api/fleet`, the nav badges and the inbox. A proposal made by a session follows that session; one without a session belongs to the operators.
+- **Limits.** A start (UI, CLI, spawn) is refused when the user is at `quotas[user]` (else `max_sessions_per_user`) or a target node (or gateway environment) is at `node_slots`; the message names the limit and the holders (session id and owner; sessions the user may not see are only counted). Operators edit limits on the Settings page (Quotas) or with `POST /api/fleet/quotas` (`kind` = `user`, `node` or `default`, `name`, `limit`; an empty limit removes it); the change is written into the config file, comments kept, and audited. Others get a 403.
+- **List.** `?who=mine|all` and `?group=owner` on `/`, `/prod` and `GET /api/fleet` (the page links keep both in the URL; the API adds `by_owner`).
+
+**Shared host.** Everyone who uses this controller shares one operating-system account, one Docker daemon and the same nodes. The console enforces, for the people it knows: one user cannot fill every slot (the per-user and per-node limits), cannot read or act on another user's private session (roles and visibility), and cannot reuse another user's token (each gateway session has its own token, shown to that session only, and a session is acted on only by its owner or an operator). It does not enforce anything inside the host: anyone who can log in as the same OS user inside the host, or reach the Docker socket, can read every session's files and containers. Use separate hosts or OS accounts for people who must not see each other's work. The same notice is on the Settings page.
+
 ## Why not rely on the agent's own rules
 
 Permission modes, hooks and CLAUDE.md are part of the agent harness and can be bypassed by a bug, an update or a prompt injection. AirlockAI enforces limits at the network and container boundary, below any harness, so the same policy holds for every agent.
