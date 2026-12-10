@@ -195,6 +195,22 @@ The model is an existing internal MCP gateway with browser sign-in: the user sig
 | API-3 | Settings page for notification, state hooks, governance toggles and access. Hook status per harness (installed or screen fallback). | S | 2 | B3, B7 |
 | API-4 | Hook installation for Claude Code (a state-reporting hook writing the state file) is one command and removes cleanly. | S | 1 | B7 |
 
+### 5.12 Network access requests (NET)
+
+A sandbox session's egress is default deny. Today a denied connection is invisible: the agent sees a 403, guesses, and the owner edits the allow file by hand. This section lets the agent ask, and a person decide, with a trail.
+
+| ID | Requirement | Pri | Ph | Mock |
+|---|---|---|---|---|
+| NET-1 | The session's own `airlock` MCP server (reached through the egress container, like the git MCP) offers a tool `request_access(host, port, reason)`. It only files a request and grants nothing. It returns at once with the request id and status `pending`; a second tool `access_status(id)` returns `pending`, `granted`, `denied` or `expired`. | M | 1 | F1 |
+| NET-2 | A pending request appears in the inbox (INB-1) as its own kind, "wants network", showing host:port, the reason (plain text, length limited), the session, owner and waiting time, with Approve, Reject (two clicks, as INB-2) and Peek. | M | 1 | B2, F1 |
+| NET-3 | Approve appends exactly the requested `host:port` to the session's egress allow file (read by the proxy on every connection), with an optional expiry (default one hour; 0 = until stop). Reject records the refusal. Both are audited in the session's chain as `egress.grant` and `egress.deny` with the deciding user, host, port and reason. A request nobody decides within a timeout (default 15 minutes) becomes `expired` and is audited. | M | 1 | F1 |
+| NET-4 | Validation: host must be a DNS name (letters, digits, dots, hyphens, at most 253 characters), port 1 to 65535; IP literals, wildcards, userinfo, schemes, paths and anything else are refused when filed. Hosts and ranges that can never be granted: loopback, link-local and the cloud metadata address, private ranges, and names of the control plane. The same check runs again when approving. The reason is truncated at 300 characters, stripped of control characters, passed through `redact()`, and always rendered as text. | M | 1 | F6 |
+| NET-5 | Limits: at most 5 pending requests per session, and a repeated request for a host:port that was denied in the last 10 minutes is answered `denied` without a new inbox item. Only the owner or an operator may decide (a new action `net` in the roles table). A viewer sees the request but not the buttons. | M | 1 | F4 |
+| NET-6 | Denied connections are logged: the egress proxy writes one line per refused CONNECT (time, host:port, reason) to a bounded file in the session's egress directory, and the controller turns new lines into `egress.denied` audit events (host, port, count; repeated denials of the same target are folded). Replay (OBS-1) shows them in its egress lane marked DENIED. | M | 1 | D2 |
+| NET-7 | A grant is removed with its session: stop, sleep and kill empty the dynamic part of the allow file (MCP servers keep their own rules), audited as `egress.revoke`. A woken session does not get grants back. An expired grant is removed by the controller, and the proxy never needs a restart. | M | 1 | F4 |
+| NET-8 | The proxy's error body says how to ask: a refused CONNECT answers 403 with a short text naming `request_access` (so the agent's tool error is self-explanatory). | S | 1 | |
+| NET-9 | CLI: `airlock access list [--session S]`, `airlock access grant|deny REQUEST`, `airlock access add SESSION host:port [--ttl S]` (an operator adding a grant without a request; same validation, same audit). All `--json` capable. | S | 1 | E4 |
+
 ## 6. Non-functional requirements
 
 | ID | Requirement |
@@ -227,6 +243,8 @@ budget_usd: float | null
 ttl: {"idle_sleep_s": int, "remove_s": int} | null
 seen: {user: ts}                # for done-unseen
 ```
+
+Network access requests are files under the session directory `access/` (one JSON per request: id, host, port, reason, state, asked_at, decided_by, decided_at, expires_at) and `egress/denied` (bounded log written by the proxy); grants are lines in `egress/allow`.
 
 New files per session under its state directory: `agent-state.json` (hook-reported state, written inside the sandbox, read-only to the
 agent's other paths), `events.jsonl` is the existing audit chain (no new store). Quotas and visibility live in the config file

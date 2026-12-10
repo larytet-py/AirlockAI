@@ -174,6 +174,25 @@ IDs: `T-<step>-<n>`. "Req" links to the SRS. All are automated unless marked (I)
 | T-F10-6 | Keys j k x Enter b n ? work and are ignored while an input has focus. | NFR-9 |
 | T-F10-7 | Roles: a viewer sees no write buttons; a hidden session gives the same 404 page as a missing one; quota edit works for an operator and is absent for others. | GOV-1, GOV-2, NOD-4 |
 
+### F11. Network access requests
+
+| ID | Case | Req |
+|---|---|---|
+| T-F11-1 | `request_access` files a pending request and returns its id at once; `access_status` follows it through granted, denied and expired. Nothing is added to the allow file until a person approves. | NET-1 |
+| T-F11-2 | The inbox lists the request with host:port, reason, session, owner and age; Approve and two-click Reject use the decision path; the nav count includes it. | NET-2, INB-1 |
+| T-F11-3 | Approve appends exactly `host:port` (and nothing else) to the allow file; the proxy allows it on the next connection without restart (test the proxy function with the file). Expiry removes the line. Audit has `egress.grant` with the user. | NET-3 |
+| T-F11-4 | Reject and expiry audit `egress.deny` and `expired`; the agent sees `denied` or `expired`. | NET-3 |
+| T-F11-5 | Validation table: IP literals, wildcards, schemes, userinfo, paths, ports 0 and 65536, over-long names, loopback, metadata, private ranges and control-plane names are refused when filed and again when approved (a hand-edited request file is refused too). | NET-4 |
+| T-F11-6 | Reason: control characters removed, truncated at 300, secrets redacted, markup stays text in the inbox page. | NET-4, NFR-5 |
+| T-F11-7 | Six pending requests: the sixth is refused; a host denied a minute ago is answered `denied` with no new item. | NET-5 |
+| T-F11-8 | A viewer sees the item with no buttons; a POST by a viewer or a stranger is refused; the owner and an operator can decide; a hidden session is a 404. | NET-5, GOV-1 |
+| T-F11-9 | The proxy writes a bounded denied log (size cap, folded repeats, no secrets); the controller turns it into `egress.denied` audit events; Replay shows them marked DENIED in the egress lane. | NET-6, OBS-1 |
+| T-F11-10 | Stop, sleep and kill remove grants and keep the MCP lines; a woken session starts without grants; `egress.revoke` is audited once. | NET-7 |
+| T-F11-11 | The refused CONNECT body names `request_access`. | NET-8 |
+| T-F11-12 | CLI `airlock access list|grant|deny|add`, `--json`; `add` applies the same validation and audit. | NET-9 |
+| T-F11-13 | Browser: the request appears in the inbox, Approve removes the row, a second request is rejected with two clicks, markup in the reason stays text, 1280 and 390 px with no overflow. | NET-2, NFR-12 |
+| T-F11-14 | Docker integration (`integration`): a session's agent gets 403 for a host, files a request, a grant lets `curl` through the proxy, a revoke closes it again. | NET-1, NET-3, NET-7 |
+
 ## 4. Cross-cutting tests (run at every step)
 
 | ID | Case | Req |

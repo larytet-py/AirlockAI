@@ -180,9 +180,17 @@ Cases: every page (`/`, `/prod`, `/inbox`, `/sessions/<id>/peek`, `/settings`, `
 Acceptance: `uv run pytest -m ui` passes on a dev host; default `uv run pytest -q` is unchanged and still passes; screenshots exist for every page and width.
 Size: medium.
 
+### F11. Network access requests (NET-1 to NET-9)
+
+Status: planned.
+
+Work: `airlock/netaccess.py` (validation of host and port with the never-grant list; request files under `<session dir>/access/`; grant, deny and expiry; `egress/allow` rewritten atomically as MCP lines plus unexpired grants; the denied-log reader). Tools `request_access` and `access_status` on the session's `airlock` MCP server: reuse the host-side relay the git MCP already uses (the agent talks only to `egress`); if the git MCP is not started for a session without writable git folders, start a small MCP server for every sandbox session (it must hold no credentials and file requests only). `egress_proxy.py`: a bounded denied log (cap file size and line length, fold repeats) and a 403 body that names `request_access`. Inbox: a new item kind with Approve and two-click Reject through the existing decision path and the `net` role action. Replay: `egress.denied`, `egress.grant`, `egress.deny`, `egress.revoke` classified into the egress lane (the lane stops being empty). Revoke on stop, sleep and kill. CLI `airlock access`. README section "Network access requests". UI strings are plain text; the reason never becomes markup.
+Acceptance: T-F11-1 to T-F11-14 pass; an old session without `access/` loads unchanged; the proxy still starts with only `ALLOW`.
+Size: large.
+
 ## 3. Order and dependencies
 
-F0 -> F1 -> F2 -> F3 -> F4 -> F10 -> F5 -> F6 -> F7 -> F8 -> F9. F4 sits before F5 and F7 because spawn, kill and MCP all need the acting user and
+F0 -> F1 -> F2 -> F3 -> F4 -> F10 -> F5 -> F6 -> F7 -> F8 -> F9 -> F11 (F11 needs F2 inbox, F4 roles, F7 egress file, F9 replay). F4 sits before F5 and F7 because spawn, kill and MCP all need the acting user and
 the permission checks. F6 and F9 are independent of each other and could swap.
 
 ## 4. Phase 2 (specified, not scheduled)
