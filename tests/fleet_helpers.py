@@ -20,16 +20,19 @@ def fake_session(tmp, sid, mode, status="running", **kw):
 class FakeDocker:
     """Stands in for session.docker: records argv, returns scripted stdout for the first script whose key is a prefix of argv.
 
-    FakeDocker({("inspect",): "[]", ("exec", "c1", "tmux", "capture-pane"): "text"})"""
+    FakeDocker({("inspect",): "[]", ("exec", "c1", "tmux", "capture-pane"): "text"})
+
+    A value may also be (returncode, stdout, stderr), e.g. (127, "", "executable file not found") for a container without tmux."""
 
     def __init__(self, script=None):
         self.script = {tuple(k): v for k, v in (script or {}).items()}
         self.calls: list[tuple] = []
 
-    def __call__(self, *args, check=True, input=None, env=None):
+    def __call__(self, *args, check=True, input=None, env=None, timeout=None):
         self.calls.append(args)
         out = next((v for k, v in self.script.items() if args[:len(k)] == k), "")
-        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        rc, out, err = out if isinstance(out, tuple) else (0, out, "")
+        return SimpleNamespace(returncode=rc, stdout=out, stderr=err)
 
     def count(self, *prefix) -> int:
         return sum(1 for c in self.calls if c[:len(prefix)] == prefix)

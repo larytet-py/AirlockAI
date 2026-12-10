@@ -44,10 +44,10 @@ def _form(action: str, decision: str, label: str, *, cls: str = "btn", arm: str 
 
 def row_html(i: IB.Item) -> str:
     action = f"/api/fleet/inbox/{quote(i.id, safe='')}/decide"
-    peek = f'<a class=btn href="/audit/{quote(i.session, safe="")}" style="text-decoration:none">Peek</a>' if i.session else ""
+    peek = f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek" style="text-decoration:none">Peek</a>' if i.session else ""
     if i.kind == "done":
         what = f'<b>Finished</b><div class=k>{e(i.text)}</div>'
-        acts = (f'<a class=btn href="/audit/{quote(i.session, safe="")}" style="text-decoration:none">Review changes</a> '
+        acts = (f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek" style="text-decoration:none">Review changes</a> '
                 + _form(action, "seen", "Mark seen", cls="btn primary"))
         risk = '<span class=hint>&ndash;</span>'
     else:

@@ -18,7 +18,7 @@ from .audit import Audit
 from .config import (HOME, ConfigError, claude_token_status, load_config, parse_kv, remove_claude_oauth_token,
                      save_claude_oauth_token)
 from .patterns import PatternError
-from .ui_kit import KIT_CSS, bar_btn, bulk_bar, chip, edit_name, kebab, kit_tail, menu, mi_act, mi_post, post_btn
+from .ui_kit import KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, edit_name, kebab, kit_tail, menu, mi_act, mi_post, post_btn
 
 SID = re.compile(r"^[a-f0-9]{6,32}$")
 
@@ -202,7 +202,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
 
     def session_rows() -> str:
         out = ""
-        frs = {r.id: r for r in fleet.collect(load_config(config_path))}
+        frs = {r.id: r for r in fleet.collect(load_config(config_path), detached=True, mode="gateway")}
         for s in session.list_sessions():
             if s.get("mode") != "gateway":
                 continue
@@ -237,7 +237,8 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async) -
             bar_btn("Refresh tokens", "ebulk", "/prod/envs/refresh", busy="Refreshing…")])
         sess_bar = bulk_bar("psess", "session", "sessions", [
             bar_btn("Stop & remove", "psbulk", "/prod/sessions/bulk-remove", arm="Stop {n} running & remove?", arm_need="live", danger=True),
-            bar_btn("Stop only", "psbulk", "/prod/sessions/bulk-stop", need="live", only=True)])
+            bar_btn("Stop only", "psbulk", "/prod/sessions/bulk-stop", need="live", only=True),
+            bcast_field("psbulk")])
         body = PAGE.format(base_css=base_css, css=CSS, kit_css=KIT_CSS, kit=kit_tail(), nav=nav_html("prod"), error=e(error), info=e(info),
                            envrows=env_rows(cfg), ctx_options=ctx, tool_checks=checks, waiting=access["waiting"](), sessions=session_rows(),
                            patterns=access["fragment"](), access_css=access["css"], access_js=access["js"], env_bar=env_bar, sess_bar=sess_bar,

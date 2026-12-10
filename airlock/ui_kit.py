@@ -11,7 +11,7 @@ Patterns, by the spec's ids:
   P4 bulk bar on selection          bulk_bar(), row checkboxes     <tr data-kind data-key>, <input class=rowsel>
   P5 row menu                       kebab() + menu()               the ⋯ button and right-click open the same menu
   P6 two clicks for destructive     data-arm="Question?"           first click arms (red), second within 3 s runs
-  P8 keyboard                       j k x s Enter Del m ? Esc
+  P8 keyboard                       j k x s b n 1-4 Enter Del m ? Esc
 """
 from __future__ import annotations
 
@@ -99,7 +99,8 @@ KIT_HTML = """<form id=act method=post hidden></form>
 <dt>click name</dt><dd>edit it (Enter saves, Esc cancels)</dd><dt>click ssh &hellip;</dt><dd>copy the command</dd>
 <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>move between rows</dd><dt><kbd>x</kbd></dt><dd>tick the row</dd>
 <dt><kbd>s</kbd></dt><dd>start a session on the node (or on the ticked nodes)</dd><dt><kbd>Enter</kbd></dt><dd>open claude for the session</dd>
-<dt><kbd>Del</kbd></dt><dd>remove the session (press twice if it is running)</dd><dt><kbd>m</kbd></dt><dd>open the row menu</dd>
+<dt><kbd>b</kbd></dt><dd>broadcast to the ticked sessions</dd><dt><kbd>n</kbd></dt><dd>next session that needs you (blocked or done)</dd>
+<dt><kbd>1</kbd>&ndash;<kbd>4</kbd></dt><dd>EC2, PROD, Inbox, Settings</dd><dt><kbd>Del</kbd></dt><dd>remove the session (press twice if it is running)</dd><dt><kbd>m</kbd></dt><dd>open the row menu</dd>
 <dt><kbd>Esc</kbd></dt><dd>close the menu, clear the selection</dd></dl>
 <p style="margin:.8rem 0 0;text-align:right"><button class=btn type=button onclick="this.closest('dialog').close()">Close</button></p></dialog>"""
 
@@ -195,6 +196,7 @@ let cursorRow=null;
 function setCursor(r){if(cursorRow)cursorRow.classList.remove('cursor');cursorRow=r;if(r){r.classList.add('cursor');r.scrollIntoView({block:'nearest'})}linkRows()}
 document.addEventListener('click',ev=>{const r=ev.target.closest('tr[data-kind]');if(r&&!ev.target.closest('button,a,input,form'))setCursor(r)});
 document.addEventListener('keydown',ev=>{
+  if(ev.key==='Enter'&&ev.target.classList&&ev.target.classList.contains('bcast')){ev.preventDefault();const b=$('button[data-bcast]',ev.target.closest('.bbar'));if(b&&!b.disabled)b.click();return}
   if(ev.ctrlKey||ev.metaKey||ev.altKey)return;
   if(ev.target.closest&&ev.target.closest('input:not([type=checkbox]),textarea,select,[contenteditable]'))return;
   if(openM){const items=$$('button:not(:disabled):not([hidden]),a:not([hidden])',openM),i=items.indexOf(document.activeElement);
@@ -206,6 +208,10 @@ document.addEventListener('keydown',ev=>{
   if($('#keys')&&$('#keys').open)return;
   if(ev.key==='Escape'){if($$('input.rowsel:checked').length){clearTicks();syncBars()}else setCursor(null);return}
   if(ev.key==='?'){ev.preventDefault();$('#keys').showModal();return}
+  if(/^[1-4]$/.test(ev.key)){location.href=['/?tab=ec2','/prod','/inbox','/settings'][+ev.key-1];return}   // views, as the tabs
+  if(ev.key==='b'){const f=$('.bbar:not([hidden]) input.bcast');if(f){ev.preventDefault();f.focus()}return}   // broadcast to the ticked sessions
+  if(ev.key==='n'){const need=$$('tr[data-kind]').filter(r=>r.offsetParent!==null&&(r.dataset.state==='blocked'||r.dataset.state==='done'));
+    if(need.length){const i=need.indexOf(cursorRow);setCursor(need[(i+1)%need.length])}return}   // next session that needs you
   const rows=$$('tr[data-kind]').filter(r=>r.offsetParent!==null);if(!rows.length)return;
   const i=rows.indexOf(cursorRow);
   if(ev.key==='j'){setCursor(rows[Math.min(rows.length-1,i+1)]);return}
@@ -248,7 +254,7 @@ function sessionTick(d,fl){let dead=0,reload=false;
   const st=$('#stamp');if(st)st.textContent='updated '+new Date().toLocaleTimeString()}
 setInterval(()=>{for(const c of $$('[data-starting]')){const s=Math.max(0,Math.round(Date.now()/1000-Number(c.dataset.starting)));const t=c.querySelector('.t');if(t)t.textContent='starting… '+fmtSecs(s)}},1000);
 async function sessionPoll(){try{const r=await fetch('/api/sessions/stats');if(!r.ok)return;let fl={};
-  try{const f=await fetch('/api/fleet');if(f.ok)for(const x of (await f.json()).rows)fl[x.id]=x}catch(e){}
+  try{const f=await fetch('/api/fleet?detached=0');if(f.ok)for(const x of (await f.json()).rows)fl[x.id]=x}catch(e){}
   sessionTick(await r.json(),fl)}catch(e){}}
 if($('tr[data-kind=sess],tr[data-kind=psess]')){sessionPoll();setInterval(sessionPoll,5000)}
 syncBars();
@@ -345,6 +351,15 @@ def bulk_bar(kind: str, singular: str, plural: str, buttons: list[str]) -> str:
     return (f'<div class=bbar data-for={kind} data-singular="{e(singular)}" data-plural="{e(plural)}" hidden role=toolbar '
             f'aria-label="Ticked {e(plural)}"><span class=count></span>{"".join(buttons)}'
             '<button type=button class=x aria-label="Clear selection">&times;</button></div>')
+
+
+def bcast_field(form: str) -> str:
+    """INT-4: the broadcast field of a sessions bulk bar. The text goes to the ticked running sessions you own (one send and one audit
+    row each). Enter in the field clicks Broadcast, never the first button of the form."""
+    return ('<input class=bcast name=text form=' + e(form) + ' maxlength=8000 placeholder="Broadcast to ticked sessions" aria-label="Broadcast text" '
+            'style="min-width:12rem">'
+            f'<button class=btn data-bcast data-need="live" data-only form={e(form)} formaction="/api/fleet/broadcast" '
+            'title="send this text to the ticked running sessions you own">Broadcast</button>')
 
 
 def bar_btn(label: str, form: str, action: str, *, need: str = "", only: bool = False, labeln: str = "", arm: str = "",

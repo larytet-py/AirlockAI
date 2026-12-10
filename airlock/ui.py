@@ -21,7 +21,7 @@ from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from . import awsimport, fleet, inbox, nodeaccess, nodestats, session, sources, sshaccess
-from .ui_kit import (KIT_CSS, bar_btn, bulk_bar, chip, copy_pill, edit_name, kebab, kit_tail, menu, mi_act, mi_link, mi_post,
+from .ui_kit import (KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, copy_pill, edit_name, kebab, kit_tail, menu, mi_act, mi_link, mi_post,
                      post_btn)
 from .audit import Audit
 from .config import (ConfigError, resolve_env_user, add_node, claude_token_status, load_config, node_login_status, node_spec,
@@ -157,11 +157,13 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     opens = ""
     if live:
         opens = (f'<a class=lnk data-liveonly data-claude href="/sessions/{e(sid)}/term?cmd=claude" target=_blank rel=noopener>claude &#x2197;</a>'
-                 f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/term" target=_blank rel=noopener>shell &#x2197;</a>')
+                 f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/term" target=_blank rel=noopener>shell &#x2197;</a>'
+                 f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/peek" target=_blank rel=noopener>peek &#x2197;</a>')
     busy = status == "stopping" or (status == "starting" and not dead)
     items = []
     if live:
         items += [mi_link("Open claude", f"/sessions/{sid}/term?cmd=claude", newtab=True, key="Enter", extra="data-show=live"),
+                  mi_link("Peek and send", f"/sessions/{sid}/peek", newtab=True, extra="data-show=live"),
                   mi_link("Open shell", f"/sessions/{sid}/term", newtab=True, extra="data-show=live")]
     items += [mi_act("Name this session", "rename"), "-"]
     if live:
@@ -349,7 +351,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         if not rows:
             rows = '<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">No nodes yet. Add one, or import your AWS instances.</tr>'
         srows = ""
-        frs = {r.id: r for r in fleet.collect(cfg)}
+        frs = {r.id: r for r in fleet.collect(cfg, detached=True, mode="sandbox")}
         for s in sandbox:
             metrics = ('<div class="meta row"><span>cpu <b data-f=cpu>-</b></span><span>mem <b data-f=mem>-</b></span>'
                        '<span>ws <b data-f=workspace>-</b></span></div>')
@@ -372,7 +374,8 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
             bar_btn("Delete", "nbulk", "/nodes/bulk-delete", arm="Delete {n}?", danger=True)])
         sess_bar = bulk_bar("sess", "session", "sessions", [
             bar_btn("Stop & remove", "sbulk", "/sessions/bulk-remove", arm="Stop {n} running & remove?", arm_need="live", danger=True),
-            bar_btn("Stop only", "sbulk", "/sessions/bulk-stop", need="live", only=True)])
+            bar_btn("Stop only", "sbulk", "/sessions/bulk-stop", need="live", only=True),
+            bcast_field("sbulk")])
         n_run = sum(1 for s in sandbox if s["status"] == "running")
         return PAGE.format(nodes=rows, sessions=srows, error=e(error), info=e(info), aws_link=aws_link, nav=nav_html("ec2"), base_css=BASE_CSS,
                            kit_css=KIT_CSS, kit=kit_tail(), node_hint=f"{len(cfg.nodes)} node{'s' if len(cfg.nodes) != 1 else ''}",
@@ -679,9 +682,10 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
         return session.session_stats()
 
     @app.get("/api/fleet")
-    def api_fleet():
-        """Every session with its state, owner, flags and the summary (docs/fleet/FLEET_SRS.md API-1). Same token and Origin rules as every route."""
-        return fleet.snapshot(load_config(config_path))
+    def api_fleet(detached: int = 1):
+        """Every session with its state, owner, flags and the summary (docs/fleet/FLEET_SRS.md API-1). Same token and Origin rules as every route.
+        `detached=0` skips the per-session tmux client count (one docker exec each) that sets the `detached` flag."""
+        return fleet.snapshot(load_config(config_path), detached=detached != 0)
 
     @app.post("/sessions/{sid}/name")
     def session_name(sid: str, name: str = Form("")):
@@ -862,7 +866,9 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
             os.close(fd)
 
     from .ui_inbox import make_inbox
+    from .ui_peek import make_peek
     from .ui_prod import make_prod
     make_prod(app, config_path, nav_html, BASE_CSS, start_async)
     make_inbox(app, config_path, nav_html, BASE_CSS)
+    make_peek(app, config_path, nav_html, BASE_CSS)
     return app

@@ -118,9 +118,22 @@ def stuck_after_s(cfg: Config | None) -> float:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else float(STUCK_AFTER_S)
 
 
-def detached(st: dict) -> bool:
-    """FLT-7: a live agent container with no attached client. Detected from tmux in step F3; until then always False."""
-    return False
+def tmux_clients(sid: str) -> int | None:
+    """Number of clients attached to the session's tmux terminal (`tmux list-clients -t main`); None when that cannot be told
+    (no tmux in the image, no terminal started yet, docker failed)."""
+    try:
+        p = session.docker("exec", f"air-agent-{sid}", "tmux", "list-clients", "-t", session.TMUX_SESSION, check=False, timeout=15.0)
+    except Exception:                         # noqa: BLE001 - docker missing: unknown, not detached
+        return None
+    if p.returncode:
+        return None
+    return sum(1 for ln in (p.stdout or "").splitlines() if ln.strip())
+
+
+def detached(sid: str) -> bool:
+    """FLT-7: a live agent container whose tmux terminal has no attached client. It keeps running and can be reattached.
+    Unknown (no tmux) is not detached. One `docker exec` per call: ask only for the sessions shown."""
+    return tmux_clients(sid) == 0
 
 
 # ------------------------------------------------------------------ per-session files
@@ -169,7 +182,7 @@ def set_group(sid: str, group: str) -> None:
 
 # ------------------------------------------------------------------ collection
 
-def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: float) -> SessionRow:
+def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: float, check_detached: bool = False) -> SessionRow:
     sid, status, mode = st["id"], st.get("status", ""), st.get("mode", "sandbox")
     d = session.SESSIONS / sid
     s = (stats or {}).get(sid)
@@ -216,7 +229,7 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
         if now - last > stuck_after:
             flags.append("stuck")
             reason += f"; stuck: no output or audit event for {int(now - last)}s"
-    if status == "running" and raw != "stopped" and detached(st):
+    if check_detached and status == "running" and raw != "stopped" and (s or {}).get("running") and detached(sid):
         flags.append("detached")
     nodes = list(st.get("nodes") or []) or ([st["environment"]] if st.get("environment") else [])
     num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None   # noqa: E731
@@ -229,9 +242,12 @@ def _row(st: dict, *, now: float, user: str, stats: dict | None, stuck_after: fl
         ctx=num(st.get("ctx")))
 
 
-def collect(cfg: Config | None = None, user: str | None = None) -> list[SessionRow]:
-    """Every session, both modes. One `docker inspect` and one `docker stats` for all of them. A failing docker call or a session
-    that cannot be read degrades that row (flag `error`), never the whole list."""
+def collect(cfg: Config | None = None, user: str | None = None, *, detached: bool = False, mode: str | None = None) -> list[SessionRow]:
+    """Every session (of one `mode` when given). One `docker inspect` and one `docker stats` for all of them. A failing docker call
+    or a session that cannot be read degrades that row (flag `error`), never the whole list.
+
+    `detached=True` also asks each live session's tmux for its client count (one `docker exec` each, so only pages and the API
+    that show the rows ask for it); without it the `detached` flag is never set."""
     now, user = time.time(), user or session.current_user()
     stuck = stuck_after_s(cfg)
     try:
@@ -240,8 +256,10 @@ def collect(cfg: Config | None = None, user: str | None = None) -> list[SessionR
         stats = None
     rows = []
     for st in session.list_sessions():
+        if mode and st.get("mode", "sandbox") != mode:
+            continue
         try:
-            rows.append(_row(st, now=now, user=user, stats=stats, stuck_after=stuck))
+            rows.append(_row(st, now=now, user=user, stats=stats, stuck_after=stuck, check_detached=detached))
         except Exception as e:                # noqa: BLE001 - one bad session must not take the list down
             rows.append(SessionRow(id=str(st.get("id", "?")), mode=st.get("mode", "sandbox"), status=str(st.get("status", "")),
                                    state="stopped", state_source="status", reason=redact(f"state unavailable: {e}"[:200]),
@@ -264,7 +282,7 @@ def summary(rows: list[SessionRow]) -> dict:
             "groups": sorted({r.group for r in rows if r.group})}
 
 
-def snapshot(cfg: Config | None = None, user: str | None = None) -> dict:
+def snapshot(cfg: Config | None = None, user: str | None = None, *, detached: bool = False) -> dict:
     """What `GET /api/fleet` and `airlock fleet --json` return."""
-    rows = collect(cfg, user)
+    rows = collect(cfg, user, detached=detached)
     return {"rows": [r.to_json() for r in rows], "summary": summary(rows)}

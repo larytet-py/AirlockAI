@@ -224,7 +224,7 @@ def test_a_done_unseen_session_is_listed_and_mark_seen_removes_it(env, monkeypat
         api = c.get("/api/fleet/inbox").json()
         assert [(i["id"], i["kind"], i["session"], i["owner"]) for i in api["items"]] == [("done:aaaaaa11", "done", "aaaaaa11", "alice")]
         page = c.get("/inbox").text
-        assert "Mark seen" in page and "Review changes" in page and "/audit/aaaaaa11" in page
+        assert "Mark seen" in page and "Review changes" in page and "/sessions/aaaaaa11/peek" in page
         r = c.post("/api/fleet/inbox/done:aaaaaa11/decide", data={"decision": "seen"})
         assert r.status_code == 200
         assert c.get("/api/fleet/inbox").json()["count"] == 0

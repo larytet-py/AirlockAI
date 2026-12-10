@@ -393,7 +393,7 @@ def cmd_approvals(a, cfg) -> int:
 def cmd_fleet(a, cfg) -> int:
     """Every session with its state and why (docs/fleet/FLEET_SRS.md FLT-1); `--json` is what GET /api/fleet returns."""
     from . import fleet
-    snap = fleet.snapshot(cfg)
+    snap = fleet.snapshot(cfg, detached=True)
     if a.json:
         print(json.dumps(snap, indent=2))
         return 0
@@ -404,6 +404,38 @@ def cmd_fleet(a, cfg) -> int:
               f"{r['state_source']}: {r['reason']}")
     s = snap["summary"]
     print(" ".join(f"{k}={v}" for k, v in s["by_state"].items()) + f"  stuck={s['stuck']} detached={s['detached']} unseen={s['unseen']}")
+    return 0
+
+
+def _session_id(ref: str) -> str:
+    """A session id, or the name of a session (names are unique enough to be an ssh host)."""
+    sessions = session.list_sessions()
+    if any(x["id"] == ref for x in sessions):
+        return ref
+    named = [x["id"] for x in sessions if x.get("name") and x["name"] == ref]
+    if len(named) == 1:
+        return named[0]
+    raise ConfigError(f"unknown session {ref!r}" if not named else f"{ref!r} names more than one session; use the id")
+
+
+def cmd_peek(a, cfg) -> int:
+    """The last lines of a session's terminal without attaching (docs/fleet/FLEET_SRS.md INT-2); redacted, no escape sequences."""
+    from . import peek
+    sid = _session_id(a.session)
+    text = peek.peek(sid, a.lines)
+    if a.json:
+        print(json.dumps({"id": sid, "lines": a.lines, "text": text}, indent=2))
+    else:
+        print(text)
+    return 0
+
+
+def cmd_send(a, cfg) -> int:
+    """Type text into a session's terminal and press Enter (INT-3); audited with the acting user."""
+    from . import peek
+    sid = _session_id(a.session)
+    peek.send(sid, " ".join(a.text), session.current_user())
+    print(f"sent to {sid}")
     return 0
 
 
@@ -535,6 +567,13 @@ def main(argv=None) -> None:
     fl.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet")
     ib = sub.add_parser("inbox", help="everything waiting for you: blocked calls, access requests, finished sessions")
     ib.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet/inbox")
+    pk = sub.add_parser("peek", help="the last lines of a session's terminal, without attaching")
+    pk.add_argument("session", help="session id or name")
+    pk.add_argument("--lines", type=int, default=200, help="1 to 2000 (default 200)")
+    pk.add_argument("--json", action="store_true")
+    sd = sub.add_parser("send", help="type text into a session's terminal and press Enter (audited)")
+    sd.add_argument("session", help="session id or name")
+    sd.add_argument("text", nargs="+", help="the text (several words are joined with spaces)")
     te = sub.add_parser("test", help="policy self-checks of the gateway")
     te.add_argument("--env")
     u = sub.add_parser("ui")
@@ -547,7 +586,7 @@ def main(argv=None) -> None:
                 "session": lambda: cmd_session(a, cfg), "auth": lambda: cmd_auth(a, cfg), "ops": lambda: cmd_ops(a, cfg), "sweep": lambda: cmd_sweep(a, cfg),
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
-                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
+                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "send": lambda: cmd_send(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         code = 2

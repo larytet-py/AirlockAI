@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -28,15 +29,24 @@ MODEL_API = ["api.anthropic.com", "claude.ai", "claude.com", "platform.claude.co
 PROXY_SRC = Path(__file__).with_name("egress_proxy.py")
 # `claude` for attach and the UI: starts in /src next to the code like a shell does, so it cannot pick up /workspace/CLAUDE.md;
 # pass the session instructions (and a gateway session's MCP server) explicitly, as the ssh profile does.
+_CLAUDE_SCRIPT = ('cd /src 2>/dev/null || cd /workspace; '
+                  'if [ -f /workspace/.mcp.json ]; then exec claude --mcp-config /workspace/.mcp.json '
+                  '--append-system-prompt "$(cat /workspace/AIRLOCK_ENV.md 2>/dev/null)" "$@"; '
+                  'elif [ -f /workspace/.mcp-git.json ]; then exec claude --mcp-config /workspace/.mcp-git.json '
+                  '--append-system-prompt "$(cat /workspace/AIRLOCK_NODES.md)" "$@"; '
+                  'elif [ -f /workspace/AIRLOCK_NODES.md ]; then exec claude --append-system-prompt "$(cat /workspace/AIRLOCK_NODES.md)" "$@"; fi; '
+                  'exec claude "$@"')
+CLAUDE_ARGS = ["claude", "--dangerously-skip-permissions"]
+# The old command, used as is when the image has no tmux (images built before the fleet console).
+CLAUDE_CMD_PLAIN = ["bash", "-c", _CLAUDE_SCRIPT, *CLAUDE_ARGS]
+TMUX_SESSION = "main"
+# The harness runs inside a tmux session named `main` so it survives a closed browser tab and can be peeked at and typed into
+# (docs/fleet/FLEET_SRS.md INT-1). `-A` attaches to the running session or creates it. Probe `command -v tmux` inside the exec:
+# without tmux in the image the old command runs unchanged. The inner command gets the same arguments through "$@".
 CLAUDE_CMD = ["bash", "-c",
-              'cd /src 2>/dev/null || cd /workspace; '
-              'if [ -f /workspace/.mcp.json ]; then exec claude --mcp-config /workspace/.mcp.json '
-              '--append-system-prompt "$(cat /workspace/AIRLOCK_ENV.md 2>/dev/null)" "$@"; '
-              'elif [ -f /workspace/.mcp-git.json ]; then exec claude --mcp-config /workspace/.mcp-git.json '
-              '--append-system-prompt "$(cat /workspace/AIRLOCK_NODES.md)" "$@"; '
-              'elif [ -f /workspace/AIRLOCK_NODES.md ]; then exec claude --append-system-prompt "$(cat /workspace/AIRLOCK_NODES.md)" "$@"; fi; '
-              'exec claude "$@"',
-              "claude", "--dangerously-skip-permissions"]
+              'if command -v tmux >/dev/null 2>&1; then '
+              f'exec tmux new-session -A -s {TMUX_SESSION} bash -c {shlex.quote(_CLAUDE_SCRIPT)} "$0" "$@"; fi; ' + _CLAUDE_SCRIPT,
+              *CLAUDE_ARGS]
 
 
 def _audit_nodes(st: dict) -> dict:
@@ -50,8 +60,14 @@ def _audit_nodes(st: dict) -> dict:
     return {"node": nodes} if nodes else {}
 
 
-def docker(*args: str, check: bool = True, input: str | None = None, env: dict | None = None) -> subprocess.CompletedProcess:
-    p = subprocess.run(["docker", *args], capture_output=True, text=True, input=input, env=env)
+def docker(*args: str, check: bool = True, input: str | None = None, env: dict | None = None,
+           timeout: float | None = None) -> subprocess.CompletedProcess:
+    """`timeout` (seconds) is for calls made on behalf of a web request: a hung `docker exec` must not hang the page.
+    On expiry the result has returncode 124 and "timed out" as stderr (and raises like any failure when `check`)."""
+    try:
+        p = subprocess.run(["docker", *args], capture_output=True, text=True, input=input, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p = subprocess.CompletedProcess(["docker", *args], 124, "", f"timed out after {timeout:g}s")
     if check and p.returncode:
         msg = f"docker {' '.join(args[:2])} failed: {p.stderr.strip()}"
         if m := re.search(r"Unable to find image '(airlock-[\w-]+)", p.stderr):

@@ -3,7 +3,7 @@ FROM node:22-bookworm-slim
 ARG UID=1000
 ARG KUBECTL_VERSION=v1.31.0
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      openssh-client openssh-server netcat-openbsd curl ca-certificates git python3 less procps jq \
+      openssh-client openssh-server netcat-openbsd curl ca-certificates git python3 less procps jq tmux \
     && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
     && mkdir -p /run/sshd \
     && curl -fsSL -o /usr/local/bin/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
