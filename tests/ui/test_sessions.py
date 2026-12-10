@@ -91,6 +91,7 @@ def test_bulk_stop_needs_two_clicks_and_clear_works(app, page_for):
 
 
 @pytest.mark.req("FLT-1")
+@pytest.mark.req("FLT-12")
 def test_rename_in_place(app, page_for):
     app.site.session("c2c2c202", name="before", task="x")
     app.site.hook("c2c2c202", "working", "x")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from fleet_helpers import fake_approval, fake_session, write_hook_state  # noqa: E402
+from fleet_helpers import fake_approval, fake_session, write_chain, write_hook_state  # noqa: E402
 
 BASE = """version: 1
 nodes:
@@ -303,6 +303,10 @@ class Site:
                 a.log("agent", "tool.call" if i % 2 == 0 else "egress.allow", tool="kubectl_get", host="example.invalid")
         finally:
             A.HOME = old
+
+    def chain(self, sid: str, events: list):
+        """A hash-chained audit file with no session record (an old session's audit is still replayable in single-user mode)."""
+        return write_chain(self.home, sid, events)
 
     def hook(self, sid: str, state: str, detail: str = "") -> None:
         """The agent hook state file; stamped hours ahead so a long test run never makes it stale (older than 10 minutes is ignored)."""

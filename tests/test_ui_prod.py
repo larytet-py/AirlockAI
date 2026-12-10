@@ -391,6 +391,8 @@ def test_claude_sign_in_lives_only_in_the_settings_tab(client):
     assert "<h2>Clusters" in client.get("/").text                      # visiting Settings keeps the remembered PROD tab
 
 
+@pytest.mark.req("FLT-12")
+@pytest.mark.req("INT-5")
 def test_session_names_and_ssh_command(client, monkeypatch):
     from airlock import sshaccess
     monkeypatch.setattr(sshaccess, "CONFIG", client.tmp / "ssh_config")

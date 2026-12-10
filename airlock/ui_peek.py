@@ -31,7 +31,8 @@ background:#000;color:#ddd;border-radius:8px;font:12.5px/1.35 ui-monospace,"SF M
 <span class=hint id=stamp>loading&hellip;</span><label class=hint>lines <input id=lines type=number min=1 max=@MAX@ value=@DEF@ style="width:5rem"></label>
 <label class=hint><input type=checkbox id=live checked> refresh every 2 s</label>
 <a class=btn href="/sessions/@SID@/term?cmd=claude" target=_blank rel=noopener style="text-decoration:none">Open claude &#x2197;</a>
-<a class=btn href="/audit/@SID@" style="text-decoration:none">Audit</a>@KILL@</div>
+<a class=btn href="/audit/@SID@" style="text-decoration:none">Audit</a>
+<a class=btn href="/replay/@SID@" style="text-decoration:none">Replay</a>@KILL@</div>
 <div class=tabs role=tablist aria-label="Session views"><button class=btn id=tab-term role=tab aria-selected=true type=button>Terminal</button>
 <button class=btn id=tab-chg role=tab aria-selected=false type=button>Changes <span id=chgn></span></button></div>
 <div id=termpane><pre id=out aria-label="Terminal output" aria-live=off tabindex=0></pre>

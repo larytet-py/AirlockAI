@@ -34,6 +34,8 @@ Constraints for every agent brief:
 
 ### F0. Baseline: green suite
 
+Status: done. Commit subject: "Fleet F0: green baseline, shared test fakes, req marker, coverage script".
+
 Goal: the suite starts and ends green so every later failure is ours.
 Work: find why `tests/test_sources.py::test_source_changes_are_audited` fails (the audit row has no `node` key where the test expects one,
 or the reverse) and fix the code or the test, whichever is wrong, with a one-line reason in the commit.
@@ -42,6 +44,8 @@ Acceptance: `uv run pytest -q` passes with 0 failures; the helpers import; the c
 Size: small.
 
 ### F1. Fleet state model and API (FLT-1, 2, 3, 4, 5, 6, 7, 11, LIF-11, API-1 part)
+
+Status: done. Commit subject: "Fleet F1: state model, GET /api/fleet, airlock fleet, state chip and owner in session tables".
 
 Goal: one function answers "what state is each session in, and why".
 Work:
@@ -57,6 +61,8 @@ Size: large.
 
 ### F2. Needs-you inbox (INB-1, 2, 3, 4, API-1 part)
 
+Status: done. Commit subject: "Fleet F2: needs-you inbox (page, API, nav badge, CLI)".
+
 Goal: every pending decision in one page.
 Work:
 - `airlock/inbox.py`: `items(cfg)` aggregating `gateway.list_approvals` of every gateway session, pending proposals (`proposals.py`) and finished-unseen sessions; item = id, kind (`approval`, `proposal`, `done`), session, owner, tool, args (redacted), risk (`read`, `mutating`, `question`), age.
@@ -67,6 +73,8 @@ Acceptance: approvals created by a fake `ApprovalQueue` appear, get decided, dis
 Size: medium.
 
 ### F3. Peek, send, broadcast, tmux-backed harness (INT-1, 2, 3, 4, 10, FLT-7, API-2 part)
+
+Status: done. Commit subject: "Fleet F3: peek, send, broadcast, tmux-backed claude terminal, detached flag".
 
 Goal: talk to a session without attaching, and survive a closed tab.
 Work:
@@ -80,6 +88,8 @@ Acceptance: with a fake docker, the exact argv for capture and send is asserted;
 Size: large.
 
 ### F4. Ownership, roles, visibility, quotas (GOV-1, 2, LIF-7, NOD-4, NOD-5, FLT-8, MCP-7 part)
+
+Status: done. Commit subject: "Fleet F4: roles, visibility, quotas, acting user in the audit".
 
 Goal: safe to share one host.
 Work:
@@ -97,6 +107,8 @@ Follow-ups from F10: node-row controls and the PROD decision buttons are still s
 
 ### F5. Templates, spawn, groups, idle TTL, kill (LIF-1, 2, 4, 5, FLT-11, API-2 part)
 
+Status: done. Commit subject: "Fleet F5: templates, spawn, idle TTL, kill switch, group edit, admin action".
+
 Goal: one-click, bounded starts and a real stop button.
 Work:
 - Config `templates:`: `{name: {harness, image, egress, mounts, budget_usd, idle_sleep_s, remove_after_s, mcp: [ids], setup (ignored in phase 1, validated), secrets: [names], description}}`; unknown keys refused; `airlock config validate` covers it.
@@ -111,6 +123,8 @@ Follow-ups from F5: `env_refresh` and the per-session `kube-refresh` are not adm
 
 ### F6. Nodes view and summary strip (NOD-1, 2, FLT-9)
 
+Status: done. Commit subject: "Fleet F6: nodes view, summary strip, collect cache, wake, admin gates".
+
 Goal: capacity at a glance.
 Work: `GET /nodes` page and `/api/fleet/nodes` joining `nodestats` (load, cores, memory, disk), EC2 state (existing AWS helpers), and session slot use; red thresholds (load above cores, disk 85% or more) shown with text as well as color; "▶ start" chip for a stopped instance using the existing `/nodes/aws/start`; the summary strip (state counts, stuck, overlapping, spend today, slots) above the fleet list, each count a filter.
 Follow-up from F2: the nav badge calls `inbox.count()` (a full `fleet.collect`) on every page render; add the 2 s cache of NFR-6 for the whole `collect` result (keep an uncached path for tests that assert exact docker call counts).
@@ -118,6 +132,8 @@ Acceptance: rendering from fake stats; thresholds; the start chip posts to the e
 Size: medium.
 
 ### F7. MCP registry and session wiring (MCP-1, 2, 3, 5 part, 6, 9, 7 part)
+
+Status: done. Commit subject: "Fleet F7: MCP registry, per-user tokens, session wiring, connect and disconnect".
 
 Goal: sessions use only the MCP servers their template allows, and nothing else.
 Work:
@@ -135,6 +151,8 @@ Follow-ups from F7: MCP `ask`/`off` policies are recorded but not enforced on di
 
 ### F8. Changes, collisions and gate (CHG-1, 2, 3)
 
+Status: done. Commit subject: "Fleet F8: changes, collisions, gate (CHG-1, 2, 3)".
+
 Goal: see what an agent changed, avoid two agents editing the same file, and know if it is fit to merge.
 Work:
 - `changes(sid)`: `git -C <workspace> diff --numstat` plus untracked files, per repository in the workspace; output escaped.
@@ -146,12 +164,16 @@ Size: medium.
 
 ### F9. Replay (OBS-1)
 
+Status: done. Commit subject: "Fleet F9: replay (OBS-1)". `scripts/check_req_coverage.py` now exits 1 for an uncovered phase 1 requirement; API-4 (hook installation) is listed in its `WAIVED` table, not counted as covered, because the session directory is mounted read-only into the agent container and the plan does not say where a hook may write: it needs a decision (options: a small writable state mount used only for `agent-state.json`, or a controller-side channel such as `docker exec` writing the file). Until then the state heuristic and gateway approvals drive the chips; the hook path is read by the controller but nothing installs the writer. The egress lane of Replay stays empty until the egress proxy emits audit events.
+
 Goal: show what a session did.
 Work: `replay(sid)` reads the session's audit chain, classifies events (tool, egress, approval, git, message, mcp, system), marks denied egress, verifies the chain; `/replay/{sid}` page with a scrubbable timeline (plain HTML and a little JS, no external script) and lanes per kind; `/api/fleet/sessions/{sid}/replay`; a Replay link on every session.
 Acceptance: fixture audit files classify correctly; a tampered file shows "chain broken"; denied egress is visible without color; large files are paged.
 Size: medium.
 
 ### F10. Browser tests (NFR-12)
+
+Status: done. Commit subject: "Fleet F10: Playwright browser tests for the console pages (NFR-12)".
 
 Work: `tests/ui/` with a session-scoped fixture that starts the real app (uvicorn) on a free loopback port with a temporary `~/.airlock` (fake session records, audit files, hook state files, a fake `docker` on PATH that returns canned output) and the UI token cookie; Playwright (sync API, Chromium) added to dependency group `dev`; pytest marker `ui`, deselected by default and run with `uv run pytest -m ui`. A helper `visit(page, path, width)` that fails the test on any console error, page error or failed request, and on horizontal overflow (`scrollWidth > innerWidth`), and saves a screenshot to `tests/ui/shots/<name>-<width>.png` (git-ignored).
 Cases: every page (`/`, `/prod`, `/inbox`, `/sessions/<id>/peek`, `/settings`, `/audit/<id>`) at 1280 and 390 px; state chips carry text; inbox approve, two-click Reject (first click arms, second posts), Mark seen; peek refresh updates text, send box posts, injected markup stays text; bulk bar select and broadcast, Enter in the broadcast field does not stop sessions; keys j k x Enter b n ? work and are ignored while an input has focus; rename in place; viewer role sees no write buttons and a hidden session is a 404 page; quota edit on Settings.

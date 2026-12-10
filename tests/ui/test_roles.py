@@ -14,8 +14,8 @@ def test_viewer_sees_no_write_buttons(roles_app, page_for):
     row = page.locator(f'tr[data-sid="{RUNNING}"]')
     assert row.count() == 1                                          # team visibility: a viewer sees it
     assert row.locator("input.rowsel, [data-claude], .cmd, button:not(.kebab), .menu button").count() == 0
-    assert row.locator(".menu a").all_inner_texts() == ["Peek"]      # the only thing the menu offers
-    assert row.locator(".opens a").count() == 1            # peek is allowed
+    assert row.locator(".menu a").all_inner_texts() == ["Peek", "Replay"]      # the only things the menu offers: look, not touch
+    assert row.locator(".opens a").count() == 2            # peek and replay are allowed
     assert page.locator("tr[data-kind=sess] input.rowsel").count() == 0
     assert page.locator("#addnode").count() == 0 and page.locator("[data-show-form=addnode]").count() == 0
     assert page.locator("tr[data-kind=sess] .nm").count() == 0       # no click-to-rename

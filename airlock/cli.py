@@ -582,6 +582,28 @@ def cmd_peek(a, cfg) -> int:
     return 0
 
 
+def cmd_replay(a, cfg) -> int:
+    """What a session did, from its audit chain (OBS-1): events by kind, denied egress marked DENIED, the chain verdict. `--json` is what
+    GET /api/fleet/sessions/<id>/replay returns (paged: --offset, --limit up to 500)."""
+    from . import replay
+    sid = _session_id(a.session)
+    v = replay.view(sid, session.current_user(), cfg, a.offset, a.limit, a.kind)
+    if a.json:
+        print(json.dumps(v, indent=2))
+        return 0
+    t = lambda x: re.sub(r"[\x00-\x1f\x7f]", "?", str(x))   # noqa: E731 - text from the audit file never reaches the terminal as control codes
+    c = v["chain"]
+    print("chain: " + ("no events" if c["empty"] else f"verified ({v['total']} events)") if c["ok"] else f"chain: BROKEN at event #{c['first_bad']} ({t(c['reason'])})")
+    for e in v["events"]:
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["ts"])) if e["ts"] else "-"
+        print(f"{e['i']:>6}  {when}  {e['lane']:<8} {'DENIED ' if e['denied'] else ''}{t(e['kind'])}  {t(e['actor'])}  {t(e['detail'])[:200]}")
+    if v["has_more"]:
+        print(f"... {v['matched'] - v['offset'] - v['count']} more; use --offset {v['next_offset']}")
+    if v["denied"]:
+        print(f"{v['denied']} denied egress event(s)")
+    return 0
+
+
 def cmd_send(a, cfg) -> int:
     """Type text into a session's terminal and press Enter (INT-3); audited with the acting user."""
     from . import peek
@@ -786,6 +808,12 @@ def main(argv=None) -> None:
     chg = sub.add_parser("changes", help="files a session changed (+/- lines), collisions with other sessions, gate state")
     chg.add_argument("session", help="session id or name")
     chg.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet/sessions/<id>/changes")
+    rp = sub.add_parser("replay", help="what a session did: its audit events by kind, denied egress, the hash-chain verdict")
+    rp.add_argument("session", help="session id or name")
+    rp.add_argument("--kind", help="only this kind: tool, egress, approval, git, message, mcp, system (comma-separated for several)")
+    rp.add_argument("--offset", type=int, default=0)
+    rp.add_argument("--limit", type=int, default=200, help="1 to 500 (default 200)")
+    rp.add_argument("--json", action="store_true", help="the same JSON as GET /api/fleet/sessions/<id>/replay")
     gt = sub.add_parser("gate", help="run the template's gate commands (tests, lint, types) inside the session's container")
     gt.add_argument("session", help="session id or name")
     gt.add_argument("--json", action="store_true")
@@ -819,7 +847,7 @@ def main(argv=None) -> None:
                 "session": lambda: cmd_session(a, cfg), "auth": lambda: cmd_auth(a, cfg), "ops": lambda: cmd_ops(a, cfg), "sweep": lambda: cmd_sweep(a, cfg),
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
-                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "changes": lambda: cmd_changes(a, cfg), "gate": lambda: cmd_gate(a, cfg), "send": lambda: cmd_send(a, cfg), "spawn": lambda: cmd_spawn(a, cfg),
+                "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "replay": lambda: cmd_replay(a, cfg), "changes": lambda: cmd_changes(a, cfg), "gate": lambda: cmd_gate(a, cfg), "send": lambda: cmd_send(a, cfg), "spawn": lambda: cmd_spawn(a, cfg),
                 "kill": lambda: cmd_kill(a, cfg), "mcp": lambda: cmd_mcp(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)

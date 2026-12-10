@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Report phase 1 requirements of docs/fleet/FLEET_SRS.md that no test marks with @pytest.mark.req("ID").
 
-Report only for now: always exits 0."""
+Exits 1 when a phase 1 requirement is uncovered and not waived (test plan section 5, release exit criterion). WAIVED lists IDs that
+cannot be tested yet and why; they are printed as waived and never counted as covered."""
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+WAIVED: dict[str, str] = {
+    "API-4": "hook installation for Claude Code is not built: the session directory is mounted read-only into the agent container, so a hook "
+             "cannot write agent-state.json there; needs a design decision (writable state path) and is reported, not guessed",
+}
 
 
 def phase1_ids(srs: Path) -> list[str]:
@@ -29,11 +34,15 @@ def marked_ids(tests: Path) -> set[str]:
 def main() -> int:
     want = phase1_ids(ROOT / "docs" / "fleet" / "FLEET_SRS.md")
     have = marked_ids(ROOT / "tests")
-    missing = [i for i in want if i not in have]
+    missing = [i for i in want if i not in have and i not in WAIVED]
+    waived = [i for i in want if i not in have and i in WAIVED]
     for i in missing:
         print(i)
-    print(f"{len(want) - len(missing)} of {len(want)} phase 1 requirements covered, {len(missing)} uncovered")
-    return 0
+    for i in waived:
+        print(f"{i} (waived: {WAIVED[i]})")
+    covered = sum(i in have for i in want)
+    print(f"{covered} of {len(want)} phase 1 requirements covered, {len(missing)} uncovered, {len(waived)} waived")
+    return 1 if missing else 0
 
 
 if __name__ == "__main__":

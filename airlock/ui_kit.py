@@ -65,7 +65,7 @@ input.rowsel,input.selall{width:1rem;height:1rem;cursor:pointer}
 border:1px solid transparent;border-radius:4px;padding:.05rem .4rem;cursor:copy;max-width:100%}
 .cmd .ct{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cmd:hover{border-color:var(--accent)}
 .cmd .ic{color:var(--muted);font-family:system-ui}.cmd.done{border-color:var(--ok);color:var(--ok)}
-.acts{display:flex;gap:.6rem;align-items:center;justify-content:flex-end}.opens{display:flex;gap:.7rem;margin-top:.2rem}
+.acts{display:flex;gap:.6rem;align-items:center;justify-content:flex-end}.opens{display:flex;flex-wrap:wrap;gap:.2rem .7rem;margin-top:.2rem}
 .menu{position:fixed;z-index:50;min-width:13rem;background:Canvas;border:1px solid var(--line);border-radius:8px;box-shadow:var(--shadow);padding:.3rem;font-size:.88rem}
 .menu .hd{padding:.3rem .6rem .2rem;color:var(--muted);font-size:.75rem;text-transform:uppercase;letter-spacing:.05em}
 .menu button,.menu a{display:flex;width:100%;box-sizing:border-box;justify-content:space-between;gap:1rem;padding:.38rem .6rem;border:0;background:none;

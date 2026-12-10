@@ -308,7 +308,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
                      f'<td><code style="white-space:pre-wrap">{e(detail)}</code></tr>')
         ok = Audit(sid).verify()
         return (f'<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>audit {e(sid)}</title><style>{CSS}body{{margin:1rem 2rem}}</style><h1>Audit {e(sid)}</h1>'
-                f'<p>Hash chain: {"<span class=up>intact</span>" if ok else "<b class=down>BROKEN</b>"} &middot; <a href=/prod>back</a></p>'
+                f'<p>Hash chain: {"<span class=up>intact</span>" if ok else "<b class=down>BROKEN</b>"} &middot; <a href="/replay/{e(sid)}">replay</a> &middot; <a href=/prod>back</a></p>'
                 f'<div style="overflow-x:auto"><table><tr><th>Time<th>Actor<th>Kind<th>Detail</tr>{rows}</table></div>')
 
     # ------------------------------------------------------------------ environment actions

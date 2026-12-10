@@ -191,6 +191,7 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
         opens = (f'<a class=lnk data-liveonly data-claude href="/sessions/{e(sid)}/term?cmd=claude" target=_blank rel=noopener>claude &#x2197;</a>'
                  f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/term" target=_blank rel=noopener>shell &#x2197;</a>'
                  f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/peek" target=_blank rel=noopener>peek &#x2197;</a>')
+    opens += f'<a class=lnk href="/replay/{e(sid)}">replay</a>'          # OBS-1: a link only, no audit file is read to render the row
     busy = status == "stopping" or (status == "starting" and not dead)
     items = []
     if live and not write:
@@ -199,6 +200,7 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
         items += [mi_link("Open claude", f"/sessions/{sid}/term?cmd=claude", newtab=True, key="Enter", extra="data-show=live"),
                   mi_link("Peek and send", f"/sessions/{sid}/peek", newtab=True, extra="data-show=live"),
                   mi_link("Open shell", f"/sessions/{sid}/term", newtab=True, extra="data-show=live")]
+    items.append(mi_link("Replay", f"/replay/{sid}"))
     if write:
         items += [mi_act("Name this session", "rename"), "-"]
     if live and write:
@@ -1028,6 +1030,8 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     make_prod(app, config_path, nav_html, BASE_CSS, start_async, guard, as_user)
     make_inbox(app, config_path, nav_html, BASE_CSS, guard)
     make_peek(app, config_path, nav_html, BASE_CSS, guard)
+    from .ui_replay import make_replay
+    make_replay(app, config_path, nav_html, BASE_CSS, guard)
     make_spawn(app, config_path, nav_html, BASE_CSS, start_async, guard)
     from .ui_nodes import make_nodes
     make_nodes(app, config_path, nav_html, BASE_CSS, guard)

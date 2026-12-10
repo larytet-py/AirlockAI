@@ -1,4 +1,5 @@
 """Shared fakes for the fleet console tests (docs/fleet/FLEET_TESTPLAN.md section 2)."""
+import hashlib
 import json
 import secrets
 import time
@@ -166,3 +167,18 @@ class GitDocker(FakeDocker):
             rc, out, err = (self.gate.get(sid) or {}).get(c, (0, "", ""))
             return R(rc, out, err)
         return super().__call__(*args, check=check, input=input, env=env, timeout=timeout) if False else R()
+
+
+def write_chain(home, sid, events, ts0=1_700_000_000.0):
+    """A hash-chained audit file `<home>/audit/<sid>.jsonl` written directly (Audit.log re-reads the file per record, so 20,000 events
+    through it is quadratic). `events` are (actor, kind, payload) tuples; the record format is exactly Audit.log's."""
+    p = home / "audit" / f"{sid}.jsonl"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    prev, out = "0" * 64, []
+    for n, (actor, kind, payload) in enumerate(events):
+        body = {"ts": ts0 + n, "actor": actor, "kind": kind, "payload": payload, "prev": prev}
+        body["hash"] = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        prev = body["hash"]
+        out.append(json.dumps(body))
+    p.write_text("\n".join(out) + "\n")
+    return p

@@ -45,10 +45,11 @@ def _form(action: str, decision: str, label: str, *, cls: str = "btn", arm: str 
 def row_html(i: IB.Item, can_decide: bool = True) -> str:
     action = f"/api/fleet/inbox/{quote(i.id, safe='')}/decide"
     peek = f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek" style="text-decoration:none">Peek</a>' if i.session else ""
+    replay = f' <a class=btn href="/replay/{quote(i.session, safe="")}" style="text-decoration:none">Replay</a>' if i.session else ""
     if i.kind in ("done", "paused"):
         what = (f'<b>Finished</b><div class=k>{e(i.text)}</div>' if i.kind == "done"
                 else f'<b>Paused</b><div class=k>{e(i.text)}. Nothing was stopped; resume when you have checked the overlap.</div>')
-        acts = (f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek#changes" style="text-decoration:none">Review changes</a> '
+        acts = (f'<a class=btn href="/sessions/{quote(i.session, safe="")}/peek#changes" style="text-decoration:none">Review changes</a>{replay} '
                 + (_form(action, "seen", "Mark seen", cls="btn primary") if i.kind == "done" else _form(action, "resume", "Resume", cls="btn primary")))
         risk = '<span class=hint>&ndash;</span>'
     else:
@@ -58,8 +59,8 @@ def row_html(i: IB.Item, can_decide: bool = True) -> str:
         risk = chip({"read": "c-ok", "question": "c-warn"}.get(i.risk, "c-bad"), i.risk, title="risk of the call")
         acts = (_form(action, "approved", "Approve", cls="btn primary")
                 + (_form(action, "session", "For this session") if "session" in i.decisions else "")
-                + _form(action, "rejected", "Reject", arm="Reject?", confirm=True) + peek) if can_decide else \
-            f'<span class=hint>you can see this, not decide it</span> {peek}'
+                + _form(action, "rejected", "Reject", arm="Reject?", confirm=True) + peek + replay) if can_decide else \
+            f'<span class=hint>you can see this, not decide it</span> {peek}{replay}'
     return (f'<tr data-kind=inbox data-key="{e(i.id)}"><td class=args>{what}<td>{risk}<td>{e(i.session or "-")}<td>{e(i.owner)}'
             f'<td>{e(i.node or "-")}<td title="{e(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(i.ts)))}">{e(fmt_age(i.age))}'
             f'<td><div class=acts>{acts}</div></tr>')
