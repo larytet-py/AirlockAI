@@ -19,6 +19,7 @@ from .audit import Audit
 from .config import (HOME, ConfigError, claude_token_status, load_config, parse_kv, remove_claude_oauth_token,
                      save_claude_oauth_token)
 from .patterns import PatternError
+from . import ui_names as N
 from .ui_roles import arrange, filter_bar, header_row, matches_state, norm_group, norm_state, norm_who, strip_html
 from .ui_kit import KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, edit_name, kebab, kit_tail, menu, mi_act, mi_post, post_btn
 
@@ -290,7 +291,10 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
         return {k: cache[c][1] for k, c in ctxs.items() if c in cache}
 
     @app.get("/audit/{sid}", response_class=HTMLResponse)
-    def audit_page(sid: str):
+    def audit_page(sid: str, request: Request):
+        go = N.redirect_for_name(request, sid, "/audit/{id}", load_config(config_path))   # FLT-14
+        if go:
+            return go
         if not SID.match(sid):
             raise HTTPException(404)
         if (HOME / "audit" / f"{sid}.jsonl").exists() and session.state_path(sid).exists():
@@ -307,7 +311,7 @@ def make_prod(app: FastAPI, config_path, nav_html, base_css: str, start_async, g
             rows += (f'<tr><td>{time.strftime("%H:%M:%S", time.localtime(r["ts"]))}<td>{e(r["actor"])}<td>{e(r["kind"])}'
                      f'<td><code style="white-space:pre-wrap">{e(detail)}</code></tr>')
         ok = Audit(sid).verify()
-        return (f'<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>audit {e(sid)}</title><style>{CSS}body{{margin:1rem 2rem}}</style><h1>Audit {e(sid)}</h1>'
+        return (f'<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>{N.title(sid, 'Audit', '')}</title><style>{CSS}body{{margin:1rem 2rem}}</style><h1>Audit {N.heading(sid)}</h1>'
                 f'<p>Hash chain: {"<span class=up>intact</span>" if ok else "<b class=down>BROKEN</b>"} &middot; <a href="/replay/{e(sid)}">replay</a> &middot; <a href=/prod>back</a></p>'
                 f'<div style="overflow-x:auto"><table><tr><th>Time<th>Actor<th>Kind<th>Detail</tr>{rows}</table></div>')
 

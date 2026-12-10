@@ -76,6 +76,8 @@ Each ID is stable. "Mock" gives the feature ID shown in the mock's "Show feature
 | FLT-10 | Subagent sessions are nested under their parent. | S | 2 | E2 |
 | FLT-11 | Sessions can belong to a named group; a group is created by naming it. | S | 1 | A10 |
 | FLT-12 | A session can be renamed in place; the ssh name follows. | M | 1 | A4 |
+| FLT-13 | Every page about one session (peek, replay, audit, terminal, and the changes panel inside peek) shows the session's name first and the short id second in its heading (top left) and in the browser tab title, e.g. heading `finviz <code>0660b05d</code>`, title `finviz - Peek`. An unnamed session shows the id only. The name is user text and is escaped everywhere. Rename takes effect on the next load. | M | 1 | A4 |
+| FLT-14 | A GET page URL (`/sessions/<name>/peek`, `/sessions/<name>/term`, `/replay/<name>`, `/audit/<name>`) accepts a session name in place of the id and answers 303 to the canonical id URL (query kept) only when exactly one session visible to the acting user has that exact (case-sensitive) name and no session id equals the text. An ambiguous, unknown or hidden name answers the same 404 as a missing session. Never for POST, API, websocket or state-changing routes; links the UI generates keep the id; the Location header carries only the id. | M | 1 | A4 |
 
 ### 5.2 Needs-you inbox and notifications (INB)
 

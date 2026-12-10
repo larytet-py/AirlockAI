@@ -272,6 +272,12 @@ The agent image runs `claude` inside a `tmux` session named `main` (the "claude"
 - **Detached**: `detached` is set on a live agent whose tmux has zero attached clients. It costs one `docker exec` per live session, so the EC2 and PROD pages and `GET /api/fleet` / `airlock fleet` compute it for the sessions they show (`?detached=0` skips it); the library call `fleet.collect()` does not unless asked.
 - **Keys** (ignored while a text field has focus): `j` `k` move, `x` tick, `Enter` open claude, `b` broadcast, `n` next session that is blocked or done, `1` to `5` EC2, PROD, Inbox, Settings, Nodes, `?` help.
 
+### Session names in headings and URLs
+
+A page about one session (peek, replay, audit, terminal) shows the session's name first and its short id second in the heading and the tab title (`finviz <id>`, tab `finviz - Peek`); an unnamed session shows the id only. Renaming shows on the next load. Names are text, never markup.
+
+The page URLs also accept the name instead of the id: `/sessions/finviz/peek`, `/sessions/finviz/term?cmd=claude`, `/replay/finviz`, `/audit/finviz` answer a redirect (303, query kept) to the id URL. This happens only when exactly one session you may see has that exact name (case-sensitive) and no session id equals it; an ambiguous, unknown or hidden name answers the same 404 as a missing session. POST, API and websocket routes take ids only, and links the UI creates keep using the id, which does not change on rename.
+
 ### Roles and quotas
 
 Several people can share one controller host. Everything below is optional: **without a `fleet:` block with `users`, `user_header` or `default_visibility` the console is single-user and behaves exactly as before** (one user sees and does everything).

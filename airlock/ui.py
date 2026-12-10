@@ -20,6 +20,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
+from . import ui_names as N
 from . import awsimport, fleet, inbox, mcpreg, nodeaccess, nodestats, session, sources, sshaccess
 from .ui_roles import (SHARED_HOST_NOTICE, Guard, arrange, filter_bar, header_row, matches_state, norm_group, norm_state, norm_who, quotas_html,
                        strip_html)
@@ -264,7 +265,7 @@ def nav_html(active: str) -> str:
             f'<small>{"Mode 2: gateway" if active == "prod" else "Mode 1: sandbox" if active == "ec2" else ""}</small></nav>')
 
 
-TERM_PAGE = """<!doctype html><meta charset=utf-8><title>{cmd} {sid}</title>
+TERM_PAGE = """<!doctype html><meta charset=utf-8><title>{title}</title>
 <link rel=stylesheet href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
 <style>html,body{{height:100%;margin:0;background:#000}}#t{{height:calc(100% - 1.4rem)}}#h{{height:1.4rem;font:12px system-ui;color:#888;padding:0 .5rem}}</style><div id=t></div><div id=h>Copy: drag to select, it copies on release (or Ctrl+Shift+C). Paste: Ctrl+Shift+V.</div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
@@ -951,10 +952,15 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
         return st
 
     @app.get("/sessions/{sid}/term", response_class=HTMLResponse)
-    def term_page(sid: str, cmd: str = "shell"):
+    def term_page(sid: str, request: Request, cmd: str = "shell"):
+        go = N.redirect_for_name(request, sid, "/sessions/{id}/term", load_config(config_path))   # FLT-14
+        if go:
+            return go
         guard.session("send", sid)       # a terminal in the agent's container is as strong as send: owner and operators only
         running(sid)
-        return TERM_PAGE.format(sid=sid, cmd=cmd if cmd in commands else "shell")
+        cmd = cmd if cmd in commands else "shell"
+        nm = N.display_name(sid)
+        return TERM_PAGE.format(sid=sid, cmd=cmd, title=html.escape(f"{nm} - {cmd}" if nm else f"{cmd} {sid}"))
 
     @app.websocket("/sessions/{sid}/ws")
     async def term_ws(ws: WebSocket, sid: str, cmd: str = "shell"):

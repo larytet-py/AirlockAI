@@ -196,9 +196,22 @@ Follow-ups left out on purpose:
 - The inbox "Approve" always uses the default expiry (one hour); a custom expiry is available through the API field `ttl` of `inbox.decide`, the CLI `--ttl` and "Until session stops", not as a field in the page.
 - T-F11-14 drives the proxy, the allow file and the controller with real docker, and files the request through the function the MCP tool calls; it does not run a full session (ssh node, agent image) or the relay and bearer-token transport (covered by the gwserver and gitmcp unit tests).
 
+### F12. Session names in headings, titles and URLs (FLT-13, FLT-14)
+
+Status: done. Commit subject: "Fleet F12: session names in headings, titles and URLs (FLT-13, FLT-14)".
+
+Goal: a session called `finviz` is called `finviz` on every page about it, and `/sessions/finviz/peek` works.
+Work: `airlock/ui_names.py` (`display_name`, `heading`, `title`, `resolve`, `redirect_for_name`); the peek, replay, audit and terminal pages use it for the heading and the `<title>` and for the name to id 303 on their GET route. The resolver sees only sessions the acting user may see, refuses ambiguous names and names equal to a session id, and puts only the hex id in `Location`. README Fleet section.
+Acceptance: T-F12-1 to T-F12-9 pass.
+Size: small.
+
+Follow-ups left out on purpose:
+- The links the UI generates still use the id (stable across renames); the session table could show the name in the URL bar only through the redirect.
+- The changes panel has no heading of its own; it sits under the peek heading, which carries the name.
+
 ## 3. Order and dependencies
 
-F0 -> F1 -> F2 -> F3 -> F4 -> F10 -> F5 -> F6 -> F7 -> F8 -> F9 -> F11 (F11 needs F2 inbox, F4 roles, F7 egress file, F9 replay). F4 sits before F5 and F7 because spawn, kill and MCP all need the acting user and
+F0 -> F1 -> F2 -> F3 -> F4 -> F10 -> F5 -> F6 -> F7 -> F8 -> F9 -> F11 -> F12 (F11 needs F2 inbox, F4 roles, F7 egress file, F9 replay). F4 sits before F5 and F7 because spawn, kill and MCP all need the acting user and
 the permission checks. F6 and F9 are independent of each other and could swap.
 
 ## 4. Phase 2 (specified, not scheduled)

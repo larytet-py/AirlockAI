@@ -193,6 +193,20 @@ IDs: `T-<step>-<n>`. "Req" links to the SRS. All are automated unless marked (I)
 | T-F11-13 | Browser: the request appears in the inbox, Approve removes the row, a second request is rejected with two clicks, markup in the reason stays text, 1280 and 390 px with no overflow. | NET-2, NFR-12 |
 | T-F11-14 | Docker integration (`integration`): a session's agent gets 403 for a host, files a request, a grant lets `curl` through the proxy, a revoke closes it again. | NET-1, NET-3, NET-7 |
 
+### F12. Session names in headings, titles and URLs
+
+| ID | Case | Req |
+|---|---|---|
+| T-F12-1 | A named session's peek, replay, audit and terminal pages have the name first and the id second in the heading and `name - Page` as the title; an unnamed one shows the id only, as before. | FLT-13 |
+| T-F12-2 | Markup in a name (set through the rename route or written into the session file) stays text on every page, title included. | FLT-13, NFR-5 |
+| T-F12-3 | Rename changes the heading and title on the next load. | FLT-13 |
+| T-F12-4 | `/sessions/<name>/peek`, `/term?cmd=claude`, `/replay/<name>`, `/audit/<name>` answer 303 to the id URL, query kept. | FLT-14 |
+| T-F12-5 | Ambiguous name, unknown name, name of a hidden session and a name equal to another session's id: no redirect, the same 404 body as a missing id. | FLT-14, GOV-2 |
+| T-F12-6 | A name visible once to this user but also used by a hidden session still redirects, to the visible one. | FLT-14, GOV-2 |
+| T-F12-7 | POST to a name path is not routed; the API and websocket routes accept ids only. | FLT-14 |
+| T-F12-8 | `Location` contains only the hex id, never the name. | FLT-14 |
+| T-F12-9 | Browser (1280 and 390 px): `/sessions/<name>/peek` lands on the id URL, heading and tab title show the name; same for the terminal title and replay. | FLT-13, FLT-14 |
+
 ## 4. Cross-cutting tests (run at every step)
 
 | ID | Case | Req |

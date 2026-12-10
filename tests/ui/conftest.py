@@ -180,7 +180,8 @@ class Watch:
         self.problems: list[str] = []
         page.on("console", lambda m: self.problems.append(f"console {m.type}: {m.text} ({m.location.get('url', '')})") if m.type in ("error", "assert") else None)
         page.on("pageerror", lambda e: self.problems.append(f"pageerror: {e}"))
-        page.on("requestfailed", lambda r: self.problems.append(f"requestfailed: {r.method} {r.url}: {r.failure}"))
+        # net::ERR_ABORTED is the browser cancelling a request that was still in flight when the page navigated away: not a failure of the page
+        page.on("requestfailed", lambda r: self.problems.append(f"requestfailed: {r.method} {r.url}: {r.failure}") if "ERR_ABORTED" not in str(r.failure) else None)
         page.on("response", lambda r: self.problems.append(f"http {r.status}: {r.url}") if r.status >= 400 and not r.url.endswith("/favicon.ico") else None)
 
     def check(self) -> None:

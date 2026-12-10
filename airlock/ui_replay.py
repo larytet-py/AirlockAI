@@ -6,16 +6,17 @@ from __future__ import annotations
 
 import html
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from . import fleet, replay as R
 from .config import ConfigError, load_config
 from .ui_kit import KIT_CSS
+from . import ui_names as N
 
 e = html.escape
 
-PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AirlockAI - Replay @SID@</title>
+PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>@TITLE@</title>
 <style>@BASE@@KIT@body{font:14px system-ui;margin:0}
 .top{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap}.top h1{font-size:1.05rem;margin:0}
 #chain{margin:.5rem 0;padding:.4rem .7rem;border:1px solid var(--line);border-radius:8px;font-weight:600}
@@ -37,7 +38,7 @@ PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=
 .tablewrap2{overflow-x:auto;border:1px solid var(--line);border-radius:8px;max-width:100%}
 .ev{min-width:34rem}.err{color:var(--bad)}
 </style>
-@NAV@<main><div class=top><h1>Replay <code>@SID@</code></h1><span class=hint id=stamp>loading&hellip;</span>
+@NAV@<main><div class=top><h1>Replay @HEAD@</h1><span class=hint id=stamp>loading&hellip;</span>
 <button class=btn type=button id=reload>Reload</button>
 <a class=lnk href="/audit/@SID@">Audit log</a><a class=lnk href="/sessions/@SID@/peek">Peek</a><a class=lnk href="/?tab=ec2">Back</a></div>
 <div id=chain role=status>Checking the hash chain&hellip;</div>
@@ -111,13 +112,16 @@ def make_replay(app: FastAPI, config_path, nav_html, base_css: str, guard=None) 
             return fail(ex)
 
     @app.get("/replay/{sid}", response_class=HTMLResponse)
-    def replay_page(sid: str):
+    def replay_page(sid: str, request: Request):
+        go = N.redirect_for_name(request, sid, "/replay/{id}", load_config(config_path))   # FLT-14
+        if go:
+            return go
         try:         # hidden, missing and malformed ids all answer the same 404 (GOV-1)
             R.authorize(sid, fleet.acting(), load_config(config_path))
         except ConfigError:
             return HTMLResponse("unknown session", status_code=404)
         page = PAGE
         for k, v in (("@LANESJS@", str(list(R.LANES)).replace("'", '"')), ("@LIMIT@", str(R.LIMIT_MAX)), ("@BASE@", base_css), ("@KIT@", KIT_CSS),
-                     ("@NAV@", nav_html("ec2")), ("@SIDJS@", '"' + sid + '"'), ("@SID@", e(sid))):
+                     ("@NAV@", nav_html("ec2")), ("@SIDJS@", '"' + sid + '"'), ("@TITLE@", N.title(sid, "Replay")), ("@HEAD@", N.heading(sid)), ("@SID@", e(sid))):
             page = page.replace(k, v)
         return HTMLResponse(page)
