@@ -51,7 +51,8 @@ export CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1   # `claude` started over ssh uses
 # tools and falls back to bash, so load them explicitly whatever the current directory is. Bypass mode as in attach and
 # the UI: the container is the boundary, not permission prompts.
 if [ -f /workspace/.mcp.json ]; then
-  claude() { command claude --dangerously-skip-permissions --mcp-config /workspace/.mcp.json --append-system-prompt "$(cat /workspace/AIRLOCK_ENV.md 2>/dev/null)" "$@"; }
+  # a sandbox session with registry servers has the session's own MCP (git, network access) in `.mcp-git.json` as well
+  claude() { command claude --dangerously-skip-permissions --mcp-config /workspace/.mcp.json $([ -f /workspace/.mcp-git.json ] && echo /workspace/.mcp-git.json) --append-system-prompt "$(cat /workspace/AIRLOCK_ENV.md /workspace/AIRLOCK_NODES.md 2>/dev/null)" "$@"; }
 elif [ -f /workspace/.mcp-git.json ]; then   # sandbox session with the git MCP
   claude() { command claude --dangerously-skip-permissions --mcp-config /workspace/.mcp-git.json --append-system-prompt "$(cat /workspace/AIRLOCK_NODES.md)" "$@"; }
 elif [ -f /workspace/AIRLOCK_NODES.md ]; then   # sandbox session: the node list and how to reach them

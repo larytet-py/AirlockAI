@@ -218,15 +218,27 @@ def instructions(repos: dict[str, dict]) -> str:
 
 
 def main() -> None:  # pragma: no cover - host process entry point
+    """One host-side MCP server per sandbox session: `git.commit_push` when there are writable git folders, and always the network access
+    tools `request_access` and `access_status` (F11). It holds no credential of the agent's and the access tools only file requests."""
     import json
     import uvicorn
+    from . import netaccess
     from .audit import Audit
+    from .config import load_config
     from .gwserver import make_app
 
     sid = os.environ["AIRLOCK_SESSION"]
-    gt = GitTool(sid, json.loads(Path(os.environ["REPOS_FILE"]).read_text()), Audit(sid))
-    gt.audit.log("gitmcp", "gitmcp.start", repos=list(gt.repos))
-    app = make_app(gt, os.environ["AIRLOCK_TOKEN_HASH"], instructions=instructions(gt.repos).strip(), name="airlock-git")
+    repos = json.loads(Path(os.environ["REPOS_FILE"]).read_text())
+    audit = Audit(sid)
+    try:
+        cfg = load_config()
+    except Exception:       # noqa: BLE001 - the config is only for extra never-grant names; the controller checks again on approval
+        cfg = None
+    parts = ([GitTool(sid, repos, audit)] if repos else []) + [netaccess.NetTool(sid, audit, cfg)]
+    tools = netaccess.Tools(parts, audit)
+    audit.log("gitmcp", "gitmcp.start", repos=list(repos), tools=[t.name for t in tools.list_tools()])
+    text = (instructions(repos) if repos else "") + netaccess.instructions()
+    app = make_app(tools, os.environ["AIRLOCK_TOKEN_HASH"], instructions=text.strip(), name="airlock")
     uvicorn.run(app, host=os.environ["BIND"], port=int(os.environ["PORT"]), log_level="warning")
 
 

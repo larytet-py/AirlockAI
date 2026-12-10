@@ -127,6 +127,17 @@ def changes_app(tmp_root):
     a.stop()
 
 
+@pytest.fixture(scope="session")
+def net_app(tmp_root):
+    """An app with a sandbox session that has network-access wiring; each test files its own requests."""
+    from fakes import NETS
+    a = App(tmp_root, "net")
+    a.site.net_session(NETS, name="needs-net", task="fetch docs")
+    a.site.pane(NETS, "$ claude\n")
+    yield a
+    a.stop()
+
+
 def chromium_path(pw) -> str | None:
     if p := os.environ.get("AIRLOCK_UI_CHROMIUM"):
         return p

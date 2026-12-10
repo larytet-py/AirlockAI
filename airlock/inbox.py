@@ -1,10 +1,12 @@
 """Needs-you inbox (docs/fleet/FLEET_SRS.md INB-1..4): every pending decision of every session in one list.
 
-Three kinds of item, each with a stable id that names its kind (ids never collide across kinds):
+Kinds of item, each with a stable id that names its kind (ids never collide across kinds):
   approval:<session>:<approval id>   a mutating call blocked in a gateway session (the file inbox/approvals/<id>.json)
   proposal:<proposal id>:<item id>   one item (route, query or enable) of an agent's access proposal, decided by `proposals.decide`
   done:<session>                     a session that finished and its owner has not seen it yet (`fleet.mark_seen`)
   paused:<session>                   a session a peer asked to pause after a file collision (CHG-2); "resume" clears the flag
+  net:<session>:<request id>         a sandbox session wants network access to host:port (NET-2); approve (default expiry), "session"
+                                     (until the session stops) or reject, through `netaccess.decide`
 
 `items()` returns them oldest first. `decide()` applies a human decision and writes `inbox.decide` to the audit with the acting user.
 Everything that came from a session (tool name, arguments, text) passes `redact()` here; the UI escapes it on output."""
@@ -15,16 +17,17 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 
-from . import fleet, gwsession, session
+from . import fleet, gwsession, netaccess, session
 from . import proposals as PR
 from .audit import Audit
 from .config import Config, ConfigError, redact
 from .gateway import list_approvals
 from .patternstore import PatternStore
 
-KINDS = ("approval", "proposal", "done", "paused")
-RISKS = ("read", "mutating", "question")
+KINDS = ("approval", "proposal", "done", "paused", "net")
+RISKS = ("read", "mutating", "question", "network")
 APPROVAL_DECISIONS = ("approved", "rejected", "session")
+NET_DECISIONS = ("approved", "session", "rejected")      # session = until the session stops
 PROPOSAL_DECISIONS = ("approved", "rejected")
 SID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}")
 AID_RE = re.compile(r"[0-9a-f]{12}")
@@ -71,6 +74,7 @@ def parse_id(item_id: str) -> tuple[str, str, str]:
     kind = parts[0]
     ok = ((kind == "approval" and len(parts) == 3 and SID_RE.fullmatch(parts[1]) and AID_RE.fullmatch(parts[2]))
           or (kind == "proposal" and len(parts) == 3 and AID_RE.fullmatch(parts[1]) and IID_RE.fullmatch(parts[2]))
+          or (kind == "net" and len(parts) == 3 and SID_RE.fullmatch(parts[1]) and AID_RE.fullmatch(parts[2]))
           or (kind in ("done", "paused") and len(parts) == 2 and SID_RE.fullmatch(parts[1])))
     if not ok:
         raise ConfigError("unknown inbox item")
@@ -189,12 +193,32 @@ def _paused(cfg: Config | None, user: str, now: float, cached: bool = False) -> 
     return out
 
 
+def net_id(sid: str, rid: str) -> str:
+    return f"net:{sid}:{rid}"
+
+
+def _net(now: float, cfg: Config | None, user: str) -> list[Item]:
+    """NET-2: pending network access requests of the sandbox sessions `user` may see. The reason is the agent's text: redacted here,
+    escaped by the page. Files that do not validate are not listed (`netaccess.requests`)."""
+    netaccess.sweep(cfg)
+    out = []
+    for st in session.list_sessions():
+        if st.get("mode") == "gateway" or not st.get("egress_file") or not fleet.can(user, "see", st, cfg):
+            continue
+        for r in netaccess.pending(st["id"], cfg):
+            out.append(Item(id=net_id(st["id"], r["id"]), kind="net", session=st["id"], owner=_owner(st), tool=f"wants network: {r['host']}:{r['port']}",
+                            args={"host": r["host"], "port": r["port"]}, risk="network", ts=r["asked_at"] or now,
+                            age=max(0.0, now - (r["asked_at"] or now)), node=", ".join(st.get("nodes") or []), text=r["reason"],
+                            decisions=list(NET_DECISIONS) if fleet.can(user, "net", st, cfg) else []))
+    return out
+
+
 def items(cfg: Config | None = None, user: str | None = None, *, store: PatternStore | None = None, cached: bool = False) -> list[Item]:
     """Everything waiting for a human, oldest first. A source that fails (a damaged store) is skipped, never the whole list."""
     now = time.time()
     user = user or fleet.acting()
     out: list[Item] = []
-    for part in (lambda: _approvals(now, cfg, user), lambda: _proposals(now, store, cfg, user), lambda: _done(cfg, user, now, cached), lambda: _paused(cfg, user, now, cached)):
+    for part in (lambda: _approvals(now, cfg, user), lambda: _proposals(now, store, cfg, user), lambda: _done(cfg, user, now, cached), lambda: _paused(cfg, user, now, cached), lambda: _net(now, cfg, user)):
         try:
             out += part()
         except Exception:      # noqa: BLE001 - one broken source must not hide the others
@@ -220,7 +244,8 @@ def snapshot(cfg: Config | None = None, user: str | None = None) -> dict:
             "by_kind": {k: sum(i.kind == k for i in its) for k in KINDS}}
 
 
-def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None, store: PatternStore | None = None, note: str = "") -> dict:
+def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None, store: PatternStore | None = None, note: str = "",
+           ttl: int | None = None) -> dict:
     """Apply `decision` (approved | rejected | session | seen; `approve` and `reject` are accepted) to one item and audit it with `user`.
     An unknown item, one already decided, or a decision that does not fit the kind raises ConfigError and changes nothing."""
     user = (user or "").strip()
@@ -232,7 +257,7 @@ def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None,
     kind, a, b = parse_id(item_id)
     tool = ""
     if kind != "proposal":           # GOV-1: the role is checked before anything else is said about the item
-        want = "decide" if kind == "approval" else "send" if kind == "paused" else "see"
+        want = "decide" if kind == "approval" else "send" if kind == "paused" else "net" if kind == "net" else "see"
         try:
             fleet.require(cfg, user, want, a)
         except fleet.AccessError as ex:
@@ -272,6 +297,15 @@ def decide(item_id: str, decision: str, user: str, *, cfg: Config | None = None,
         tool = f"{row['kind']}: {b}"
         PR.decide(st, cfg, a, approve=[b] if dec == "approved" else [], reject=[b] if dec == "rejected" else [], note=note, by=user)
         audit_sid = rec["proposal"].session or "approvals"
+    elif kind == "net":
+        if dec not in NET_DECISIONS:
+            raise ConfigError("a network request is approved, rejected or session (until the session stops)")
+        req = netaccess.get(a, b, cfg)
+        if req is None:
+            raise ConfigError("unknown inbox item")
+        tool = f"{req['host']}:{req['port']}"
+        netaccess.decide(cfg, a, b, "rejected" if dec == "rejected" else "approved", user, ttl=0 if dec == "session" else ttl)
+        audit_sid = a
     elif kind == "paused":
         if dec != "resume":
             raise ConfigError("a paused session is resumed")

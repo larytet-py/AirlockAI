@@ -49,6 +49,10 @@ nodes:
 #   max_sessions_per_user: 3          # concurrent sessions (running or starting)
 #   quotas: {bob: 5}                  # per-user override
 #   node_slots: {JohnTestApi: 4}      # concurrent sessions per node or gateway environment
+#   # Network access requests, see README "Network access requests":
+#   control_hosts: [console.example.com]   # names a session may never be granted (this host's own name is always refused)
+#   net_ttl_s: 3600                   # default lifetime of an approved request (0 = until the session stops)
+#   net_request_timeout_s: 900        # a request nobody decides in this time becomes expired
 
 # Session templates (optional): what Spawn starts, see README "Templates and spawn". A spawn request can only narrow a template.
 # Required: harness, image, egress (model = model API only, mirrors = also the package mirrors). Unknown keys are refused.

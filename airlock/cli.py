@@ -677,6 +677,47 @@ def cmd_inbox(a, cfg) -> int:
     return 0
 
 
+def cmd_access(a, cfg) -> int:
+    """Network access requests of sandbox sessions (docs/fleet/FLEET_SRS.md NET-9): list, grant, deny, add. The acting user is the
+    controller's own user; the same checks and audit as the inbox (the `net` action: owner or operator)."""
+    from . import netaccess
+    me = session.current_user()
+    args = list(a.args)
+    clean = lambda t: re.sub(r"[\x00-\x1f\x7f]", " ", str(t))   # noqa: E731 - text from agents never reaches the terminal as control codes
+    sid = _session_id(a.session) if a.session else None
+    if a.action == "list":
+        if args:
+            raise ConfigError("usage: airlock access list [--session S] [--json]")
+        rows = netaccess.snapshot(cfg, me, sid)
+        if a.json:
+            print(json.dumps({"requests": rows, "count": len(rows)}, indent=2))
+            return 0
+        for r in rows:
+            exp = "until stop" if r["state"] == "granted" and not r["expires_at"] else (
+                time.strftime("until %H:%M:%S", time.localtime(r["expires_at"])) if r["state"] == "granted" else "")
+            print(f"{r['session']:10} {r['id']} {r['state']:8} {r['host']}:{r['port']:<5} {exp:16} {clean(r['reason'])[:60]}")
+        print(f"{len(rows)} request(s)")
+        return 0
+    if a.action in ("grant", "deny"):
+        if len(args) != 1:
+            raise ConfigError(f"usage: airlock access {a.action} REQUEST [--ttl SECONDS]   (REQUEST is the id or SESSION/ID from `airlock access list`)")
+        s_id, req = netaccess.find(cfg, me, args[0])
+        out = netaccess.decide(cfg, s_id, req["id"], "approved" if a.action == "grant" else "rejected", me, ttl=a.ttl if a.action == "grant" else None)
+        out["session"] = s_id
+    elif a.action == "add":
+        if len(args) != 2:
+            raise ConfigError("usage: airlock access add SESSION host:port [--ttl SECONDS]   (0 = until the session stops)")
+        out = netaccess.add(cfg, _session_id(args[0]), args[1], me, ttl=a.ttl)
+        out["session"] = _session_id(args[0])
+    else:
+        raise ConfigError("usage: airlock access list|grant|deny|add")
+    if a.json:
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"session {out['session']}: {out['state']} {out['host']}:{out['port']} (request {out['id']})")
+    return 0
+
+
 def cmd_test(a, cfg) -> int:
     """Policy self-checks: forbidden calls through the gateway code must fail and never reach a connector."""
     from . import envs
@@ -835,6 +876,12 @@ def main(argv=None) -> None:
     mc.add_argument("args", nargs="*")
     mc.add_argument("--env", help="token set: read the token from this environment variable (default: standard input)")
     mc.add_argument("--json", action="store_true")
+    ac = sub.add_parser("access", help="network access requests of sandbox sessions: list, grant, deny, add (audited)")
+    ac.add_argument("action", choices=["list", "grant", "deny", "add"])
+    ac.add_argument("args", nargs="*", help="grant|deny: REQUEST (id or SESSION/ID); add: SESSION host:port")
+    ac.add_argument("--session", help="list: only this session (id or name)")
+    ac.add_argument("--ttl", type=int, help="grant|add: seconds the access lasts (default 3600; 0 = until the session stops)")
+    ac.add_argument("--json", action="store_true")
     te = sub.add_parser("test", help="policy self-checks of the gateway")
     te.add_argument("--env")
     u = sub.add_parser("ui")
@@ -848,7 +895,7 @@ def main(argv=None) -> None:
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
                 "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "replay": lambda: cmd_replay(a, cfg), "changes": lambda: cmd_changes(a, cfg), "gate": lambda: cmd_gate(a, cfg), "send": lambda: cmd_send(a, cfg), "spawn": lambda: cmd_spawn(a, cfg),
-                "kill": lambda: cmd_kill(a, cfg), "mcp": lambda: cmd_mcp(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
+                "kill": lambda: cmd_kill(a, cfg), "mcp": lambda: cmd_mcp(a, cfg), "access": lambda: cmd_access(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         code = 2

@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import gitmcp, mcpreg, nodeaccess, sources, sshaccess
+from . import gitmcp, mcpreg, netaccess, nodeaccess, sources, sshaccess
 from .audit import Audit
 from .config import HOME, Config, ConfigError, Node, claude_oauth_token, redact, resolve
 from .runner import KNOWN_HOSTS
@@ -272,7 +272,8 @@ def write_session_files(st: dict, nodes: list[Node], ips: dict[str, str]) -> Non
     (d / "nodes.json").write_text(json.dumps([{"name": n.name, "mode": n.exec.mode} for n in nodes]))
     ws = Path(st["workspace"])
     git = (st.get("gitmcp") or {}).get("repos")
-    (ws / "AIRLOCK_NODES.md").write_text(instructions(nodes) + sources.instructions(st.get("sources", [])) + (gitmcp.instructions(git) if git else ""))
+    (ws / "AIRLOCK_NODES.md").write_text(instructions(nodes) + sources.instructions(st.get("sources", [])) + (gitmcp.instructions(git) if git else "")
+                                         + (netaccess.instructions() if st.get("gitmcp") else ""))
     claude_md = ws / "CLAUDE.md"
     if not claude_md.exists():
         claude_md.write_text("Read AIRLOCK_NODES.md first: it lists the nodes of this session and how to run commands on them.\n")
@@ -347,6 +348,14 @@ def finish_model_login(ag: str, d: Path, token: str | None) -> None:
         docker("exec", ag, "python3", "-c", seed, check=False)
 
 
+def _net_gateway(network: str) -> str:
+    """The gateway address of a docker network: where the host-side MCP listens so the egress container can relay to it."""
+    out = docker("network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", network).stdout.split()
+    if not out:
+        raise RuntimeError(f"cannot find the gateway address of network {network}")
+    return out[0]
+
+
 def start_session(cfg: Config, node_names: list[str], *, model_login: bool = True, mirrors: bool = False,
                   image: str = IMAGE, ttl: str | None = None, fleet: dict | None = None, mount_names: list[str] | None = None,
                   resume: str | None = None) -> dict:
@@ -397,18 +406,17 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
         network_create(internal, internal=True)
         network_create(outbound)
         st["networks"] = [internal, outbound]
-        # git MCP (SPEC 6.4): on the host, reached through a relay port of the egress container, only for writable git folders
-        gtoken, relay = None, []
+        # The host-side MCP (SPEC 6.4, F11): on the host, reached through a relay port of the egress container. It offers `git.commit_push`
+        # for writable git folders and, in every sandbox session, `request_access` / `access_status` (they file requests, grant nothing).
+        gip = _net_gateway(outbound)
+        gtoken = secrets.token_urlsafe(32)
         repos = gitmcp.pins(st["sources"])
-        if repos:
-            gip = docker("network", "inspect", "-f", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", outbound).stdout.split()[0]
-            gtoken = secrets.token_urlsafe(32)
-            st["gitmcp"] = {**gitmcp.start(sid, repos, hashlib.sha256(gtoken.encode()).hexdigest(), gip, d), "repos": repos}
-            save_state(st)
-            relay = ["-e", f"RELAY={gitmcp.PORT_RELAY}={gip}:{st['gitmcp']['port']}"]
-            (ws / ".mcp-git.json").write_text(json.dumps({"mcpServers": {"airlock-git": {
-                "type": "http", "url": "${MCP_URL}", "headers": {"Authorization": "Bearer ${MCP_TOKEN}"}}}}, indent=2))
-            write_session_files(st, nodes, ips)
+        st["gitmcp"] = {**gitmcp.start(sid, repos, hashlib.sha256(gtoken.encode()).hexdigest(), gip, d), "repos": repos}
+        save_state(st)
+        relay = ["-e", f"RELAY={gitmcp.PORT_RELAY}={gip}:{st['gitmcp']['port']}"]
+        (ws / ".mcp-git.json").write_text(json.dumps({"mcpServers": {"airlock": {
+            "type": "http", "url": "${MCP_URL}", "headers": {"Authorization": "Bearer ${MCP_TOKEN}"}}}}, indent=2))
+        write_session_files(st, nodes, ips)
         eg = f"air-egress-{sid}"
         docker("run", "-d", "--name", eg, "--network", outbound, "--user", "65534:65534", "--read-only",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", f"ALLOW={','.join(base_allow)}", *relay,
@@ -422,17 +430,16 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
         (d / "gitconfig").write_text(gitmcp.agent_gitconfig())
         (d / "gitconfig").chmod(0o644)
         env["GIT_CONFIG_GLOBAL"] = "/airlock/gitconfig"
-        if gtoken:
-            env["MCP_URL"] = f"http://egress:{gitmcp.PORT_RELAY}/mcp/"
+        env["MCP_URL"] = f"http://egress:{gitmcp.PORT_RELAY}/mcp/"
         args = ["run", "-d", "--name", ag, "--network", internal, "--user", f"{os.getuid()}:{os.getgid()}",
-                *(["-e", "MCP_TOKEN"] if gtoken else []), *[x for n in prep.names for x in ("-e", n)], "--read-only", "--tmpfs", "/tmp", "--tmpfs", f"/home/agent:uid={os.getuid()},gid={os.getgid()}",
+                "-e", "MCP_TOKEN", *[x for n in prep.names for x in ("-e", n)], "--read-only", "--tmpfs", "/tmp", "--tmpfs", f"/home/agent:uid={os.getuid()},gid={os.getgid()}",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512",
                 "-v", f"{d}:/airlock:ro", "-v", f"{ws}:/workspace", *sources.docker_args(st["sources"])]
         token = model_login_args(args, d, audit, model_login)
         for k, v in env.items():
             args += ["-e", f"{k}={v}"]
         docker(*args, image, "sleep", "infinity", env={**os.environ, **({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {}),
-                                                         **({"MCP_TOKEN": gtoken} if gtoken else {}), **prep.env})
+                                                         "MCP_TOKEN": gtoken, **prep.env})
         st["containers"].append(ag)
         finish_model_login(ag, d, token)
         st["ssh"] = sshaccess.provision(sid)
@@ -457,6 +464,7 @@ def stop_session(cfg: Config, sid: str) -> dict:
     save_state(st)
     if mcpreg.revoke(cfg, sid, "stop"):       # MCP-6: the session's MCP access goes first; the record changed, so read it again
         st = load_state(sid)
+    netaccess.revoke(sid, "stop", audit_user())      # NET-7: the network grants go with the session (a wake does not get them back)
     gitmcp.stop((st.get("gitmcp") or {}).get("pid"))
     for c in st.get("containers", []):
         docker("rm", "-f", c, check=False)
@@ -835,6 +843,7 @@ def kill_session(cfg: Config, sid: str, user: str | None = None) -> dict:
     user = user or audit_user()
     audit = Audit(sid)
     mcp = revoke_mcp_tokens(sid, st)
+    netaccess.revoke(sid, "kill", user)
     for c in st.get("containers", []):
         if c.startswith("air-egress-"):
             docker("rm", "-f", c, check=False)

@@ -148,14 +148,15 @@ def detached(sid: str) -> bool:
 #   operator  listed in fleet.users as operator         every action on every session
 #   viewer    listed in fleet.users as viewer           see and peek a session whose visibility is team or everyone
 #   stranger  anyone else                               see and peek a session whose visibility is everyone
-# `private` sessions are visible to the owner and the operators only. Actions: see peek send stop kill decide rename mcp admin
-# (`mcp`: connect or disconnect an MCP server of a running session, owner and operators like `stop`).
+# `private` sessions are visible to the owner and the operators only. Actions: see peek send stop kill decide rename mcp net admin
+# (`mcp`: connect or disconnect an MCP server of a running session, owner and operators like `stop`; `net`: approve or reject a network
+# access request of a session (NET-5), owner and operators only, a viewer sees the request but not the buttons).
 # `admin` is not about one session: it is the right to edit nodes, environments, source folders and other shared settings. Operators
 # only (an owner of a session is not an admin); `row` is ignored for it.
 # Without a `fleet.users`, `fleet.user_header` or `fleet.default_visibility` the console is single-user and everything is allowed.
 
 CFG: contextvars.ContextVar = contextvars.ContextVar("airlock_request_config", default=None)   # the Config of the web request, if any
-ACTIONS = ("see", "peek", "send", "stop", "kill", "decide", "rename", "mcp", "admin")
+ACTIONS = ("see", "peek", "send", "stop", "kill", "decide", "rename", "mcp", "net", "admin")
 ANONYMOUS = "?"                 # a header value that is not a user name: acts as a stranger, never as the controller's own user
 START_LOCK = threading.Lock()   # makes "check the limits, then record the new session" one step (parallel starts in the UI)
 
@@ -553,6 +554,11 @@ STATS_MAX_AGE = 5.0             # pages and the nav badge reuse a docker stats s
 def _collect(cfg: Config | None, user: str, *, detached: bool, mode: str | None, cached: bool = False, nonblocking: bool = False) -> list[SessionRow]:
     now = time.time()
     stuck = stuck_after_s(cfg)
+    try:
+        from . import netaccess            # NET-3, NET-6: expire requests and grants, turn the proxy's denied log into audit events
+        netaccess.sweep(cfg)
+    except Exception:                         # noqa: BLE001 - never at the cost of the list
+        pass
     try:
         stats: dict | None = session.session_stats(sizes=False, max_age=STATS_MAX_AGE if cached else None)
     except Exception:                         # noqa: BLE001 - docker missing or broken: container facts are unknown, not "gone"

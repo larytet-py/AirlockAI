@@ -245,15 +245,24 @@ def egress_dir(sid: str) -> Path:
     return session.SESSIONS / sid / "egress"
 
 
+def egress_log_dir(sid: str) -> Path:
+    """The one place the egress container may write: its bounded log of refused connections (NET-6). Separate from `egress/`, which
+    the proxy only reads, so the allow file can never be changed from the container."""
+    from . import session
+    return session.SESSIONS / sid / "egress-log"
+
+
 def write_allow(sid: str, hosts: list[str]) -> None:
     """The dynamic part of the egress allowlist: one `host:port` per line, replaced atomically (the proxy reads it per connection).
-    Host names only, so it is world-readable for the proxy's unprivileged user."""
+    `hosts` are the MCP servers' lines; the live network-access grants of the session (F11, `netaccess.active_grants`) are added to them,
+    so connecting or disconnecting a server never drops a grant. Host names only, so it is world-readable for the proxy's unprivileged user."""
+    from . import netaccess
     d = egress_dir(sid)
     d.mkdir(parents=True, exist_ok=True)
     d.chmod(0o755)
     f = d / "allow"
     tmp = d / "allow.tmp"
-    tmp.write_text("".join(h + "\n" for h in sorted(set(hosts))))
+    tmp.write_text("".join(h + "\n" for h in sorted(set(hosts) | set(netaccess.active_grants(sid)))))
     tmp.chmod(0o644)
     os.replace(tmp, f)
 
@@ -263,7 +272,10 @@ def egress_args(sid: str) -> list[str]:
     `apply_start` is kept)."""
     if not (egress_dir(sid) / "allow").exists():
         write_allow(sid, [])
-    return ["-v", f"{egress_dir(sid)}:/egress:ro", "-e", "ALLOW_FILE=/egress/allow"]
+    ld = egress_log_dir(sid)
+    ld.mkdir(parents=True, exist_ok=True)
+    ld.chmod(0o777)               # the proxy runs as an unprivileged user (65534) and writes only here
+    return ["-v", f"{egress_dir(sid)}:/egress:ro", "-v", f"{ld}:/egress-log", "-e", "ALLOW_FILE=/egress/allow", "-e", "DENIED_LOG=/egress-log/denied"]
 
 
 def apply_start(st: dict, prep: Prep, base_allow: list[str]) -> None:

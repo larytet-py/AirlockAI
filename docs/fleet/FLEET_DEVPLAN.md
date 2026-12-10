@@ -182,11 +182,19 @@ Size: medium.
 
 ### F11. Network access requests (NET-1 to NET-9)
 
-Status: planned.
+Status: done. Commit subject: "Fleet F11: network access requests (NET-1 to NET-9)".
 
 Work: `airlock/netaccess.py` (validation of host and port with the never-grant list; request files under `<session dir>/access/`; grant, deny and expiry; `egress/allow` rewritten atomically as MCP lines plus unexpired grants; the denied-log reader). Tools `request_access` and `access_status` on the session's `airlock` MCP server: reuse the host-side relay the git MCP already uses (the agent talks only to `egress`); if the git MCP is not started for a session without writable git folders, start a small MCP server for every sandbox session (it must hold no credentials and file requests only). `egress_proxy.py`: a bounded denied log (cap file size and line length, fold repeats) and a 403 body that names `request_access`. Inbox: a new item kind with Approve and two-click Reject through the existing decision path and the `net` role action. Replay: `egress.denied`, `egress.grant`, `egress.deny`, `egress.revoke` classified into the egress lane (the lane stops being empty). Revoke on stop, sleep and kill. CLI `airlock access`. README section "Network access requests". UI strings are plain text; the reason never becomes markup.
 Acceptance: T-F11-1 to T-F11-14 pass; an old session without `access/` loads unchanged; the proxy still starts with only `ALLOW`.
 Size: large.
+
+Follow-ups left out on purpose:
+- The proxy does not refuse a granted name that later resolves to a private range (DNS rebinding): it only refuses loopback and link-local, because MCP registry servers are written to the same file and may legitimately sit on private addresses. The controller checks the resolution at approval. Fix: write grants and MCP lines to separate files, or mark the dynamic lines, and block private ranges for the dynamic ones.
+- Port restrictions: a grant is any port the agent names (validated 1-65535); a deny-list of risky ports (22, 25, 3306 ...) or an allow-list per template is not built.
+- The host-side MCP process and the controller both append to the audit chain (as the git tool did before); a lock file around `Audit.log` would remove the rare fork.
+- Sessions started before F11 cannot ask; there is no in-place upgrade (stop and start again). Gateway (PROD) sessions are out of scope.
+- The inbox "Approve" always uses the default expiry (one hour); a custom expiry is available through the API field `ttl` of `inbox.decide`, the CLI `--ttl` and "Until session stops", not as a field in the page.
+- T-F11-14 drives the proxy, the allow file and the controller with real docker, and files the request through the function the MCP tool calls; it does not run a full session (ssh node, agent image) or the relay and bearer-token transport (covered by the gwserver and gitmcp unit tests).
 
 ## 3. Order and dependencies
 

@@ -28,6 +28,16 @@ def isolated_ssh_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "HOME", tmp_path / "_home")            # and its audit log
     monkeypatch.setattr(sources, "DEFAULTS", [])                      # and none of the user's default folders
 
+@pytest.fixture(autouse=True)
+def no_host_mcp_process(monkeypatch):
+    """F11: every sandbox start runs the host-side MCP (git + access tools) as a detached process on the egress network's gateway address.
+    Tests with a fake docker must never start it; a test that wants the real call overrides these two."""
+    from airlock import gitmcp, session
+    monkeypatch.setattr(session, "_net_gateway", lambda network: "127.0.0.1")
+    monkeypatch.setattr(gitmcp, "start", lambda sid, repos, token_sha256, bind, d: {"pid": None, "bind": bind, "port": 18766})
+    monkeypatch.setenv("AIRLOCK_NET_RESOLVE", "off")      # no real DNS in tests: the resolution check of an approval is a no-op
+
+
 TEST_UI_TOKEN = "test-ui-token"
 
 

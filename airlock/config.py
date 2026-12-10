@@ -104,7 +104,8 @@ class Node(Strict):
 
 
 
-FLEET_KEYS = {"users", "default_visibility", "max_sessions_per_user", "quotas", "node_slots", "stuck_after_s", "user_header"}
+FLEET_KEYS = {"users", "default_visibility", "max_sessions_per_user", "quotas", "node_slots", "stuck_after_s", "user_header",
+              "control_hosts", "net_ttl_s", "net_request_timeout_s"}
 FLEET_ROLES = ("operator", "viewer")
 FLEET_VISIBILITIES = ("private", "team", "everyone")
 USER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@\-]{0,63}$")
@@ -149,6 +150,16 @@ def check_fleet(v: dict) -> dict:
                 _count(n, f"fleet.{key}.{k}")
     if "user_header" in v and (not isinstance(v["user_header"], str) or not HEADER_RE.match(v["user_header"])):
         raise ValueError("fleet.user_header must be an HTTP header name (letters, digits, dash)")
+    if "control_hosts" in v:
+        ch = v["control_hosts"]
+        if not isinstance(ch, list) or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9.\-]{1,253}", x) for x in ch):
+            raise ValueError("fleet.control_hosts must be a list of DNS names that can never be granted to a session")
+    if "net_ttl_s" in v:
+        n = _count(v["net_ttl_s"], "fleet.net_ttl_s", 0)
+        if n > 7 * 86400:
+            raise ValueError("fleet.net_ttl_s must be at most 604800 (7 days); 0 = until the session stops")
+    if "net_request_timeout_s" in v:
+        _count(v["net_request_timeout_s"], "fleet.net_request_timeout_s", 10)
     return v
 
 TEMPLATE_KEYS = {"harness", "image", "egress", "mounts", "budget_usd", "idle_sleep_s", "remove_after_s", "mcp", "setup", "secrets", "description", "gate"}

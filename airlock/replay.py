@@ -11,14 +11,14 @@ Classifier table (first match wins; `kind` is the audit `kind`, `actor` its acto
 | lane     | audit kinds                                                                                                                  |
 |----------|------------------------------------------------------------------------------------------------------------------------------|
 | mcp      | `mcp.connect`, `mcp.disconnect`, `mcp.revoke`, `mcp.token_*` and any other `mcp.*` (text from a server is labelled untrusted)  |
-| egress   | `egress.*`, `net.*`, `proxy.*`, `dns.*` (no emitter in the console yet: the egress proxy logs to its container; ready for it)   |
+| egress   | `egress.*` (F11: `egress.request|grant|deny|expired|revoke|denied`), `net.*`, `proxy.*`, `dns.*`                              |
 | approval | `approval.requested|approved|rejected|session|...`, `inbox.decide`, `proposal.*`                                              |
 | git      | `git.*`, `gitmcp.*`, and `tool.*` written by actor `gitmcp`                                                                  |
 | message  | `session.send` (the user typed into the terminal)                                                                            |
 | tool     | `tool.intent`, `tool.result`, `tool.rejected` (gateway tools)                                                                |
 | system   | everything else: `session.*`, `kube.*`, `gateway.start`, `auth.refused`, `fleet.*`, `node-access` events, ...                |
 
-An egress event is DENIED when its kind ends in `.deny`, `.denied`, `.blocked`, `.refused` or `.rejected`, or its payload has
+An egress event is DENIED when its kind ends in `.deny` (a rejected request), `.denied` (a refused connection), `.blocked`, `.refused` or `.rejected`, or its payload has
 `decision`/`verdict`/`action`/`result` equal to deny, denied, blocked or refused, or `allowed` false."""
 from __future__ import annotations
 

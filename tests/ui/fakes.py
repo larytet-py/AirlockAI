@@ -78,6 +78,7 @@ GATED = BASE.replace("templates:\n", """templates:
 # ids: the app wants hex ids for peek and the audit page
 RUNNING, BLOCKED_GW, DONE, STOPPED, MARKUP, BLOCKED_SB = "aaaaaa11", "bbbbbb22", "cccccc33", "dddddd44", "eeeeee55", "ffffff66"
 HIDDEN = "abcabc77"
+NETS = "ab99ab99"                                  # a sandbox session of the network-access app: it has pending requests
 MCPS, MCPS_HIDDEN = "ab12ab12", "cd34cd34"      # sessions of the MCP app: started from template `tooled` with docs connected
 CA, CB, CC, CH = "a1a1a1a1", "b2b2b2b2", "c3c3c3c3", "d4d4d4d4"     # the Changes app: alice's session, bob's (same file), a loner, carol's private one (same file)
 EVIL_FILE = "<img src=x onerror=\"window.__pwned=1\">.py"
@@ -218,7 +219,7 @@ class Site:
 
     def env(self) -> dict:
         e = {k: v for k, v in os.environ.items() if k not in ("USER_NAME", "USER_PASSWORD", "AIRLOCK_USER", "CLAUDE_CODE_OAUTH_TOKEN")}
-        e.update(AIRLOCK_HOME=str(self.home), AIRLOCK_CONFIG=str(self.config), HOME=str(self.root / "userhome"), AIRLOCK_USER="alice",
+        e.update(AIRLOCK_HOME=str(self.home), AIRLOCK_CONFIG=str(self.config), HOME=str(self.root / "userhome"), AIRLOCK_USER="alice", AIRLOCK_NET_RESOLVE="off",
                  FAKE_DOCKER_DIR=str(self.docker), PATH=f"{self.bin}{os.pathsep}{e.get('PATH', '')}", PYTHONUNBUFFERED="1")
         (self.root / "userhome").mkdir(exist_ok=True)
         e.update(FAKE_SSH_DIR=str(self.root / "ssh-out"), FAKE_AWS_DIR=str(self.root / "aws"), **self.extra_env)
@@ -270,6 +271,30 @@ class Site:
         (egress / "allow").write_text("".join(hosts[s] + "\n" for s in servers))
         (ws / ".mcp.json").write_text(json.dumps({"mcpServers": {s: {"type": "http", "url": "x"} for s in servers}}))
         return st
+
+    def net_session(self, sid: str, **kw):
+        """A running sandbox session with the network-access wiring (egress file and the state fields a start writes)."""
+        st = self.session(sid, egress_file=True, allow_base=["api.anthropic.com:443"], allow=["api.anthropic.com:443"], **kw)
+        egress = self.home / "sessions" / sid / "egress"
+        egress.mkdir(parents=True, exist_ok=True)
+        (egress / "allow").write_text("")
+        return st
+
+    def net_request(self, sid: str, host: str, port: int = 443, reason: str = "fetch a file", state: str = "pending", age: float = 30.0) -> str:
+        """A request file as the host-side MCP writes it (`<session dir>/access/<id>.json`); returns the request id."""
+        import secrets
+        d = self.home / "sessions" / sid / "access"
+        d.mkdir(parents=True, exist_ok=True)
+        rid = secrets.token_hex(6)
+        (d / f"{rid}.json").write_text(json.dumps({"id": rid, "host": host, "port": port, "reason": reason, "state": state, "asked_at": time.time() - age,
+                                                   "decided_by": "", "decided_at": 0, "expires_at": 0, "ttl": 0}))
+        return rid
+
+    def net_state(self, sid: str, rid: str) -> str:
+        return json.loads((self.home / "sessions" / sid / "access" / f"{rid}.json").read_text())["state"]
+
+    def allow_lines(self, sid: str) -> list[str]:
+        return (self.home / "sessions" / sid / "egress" / "allow").read_text().split()
 
     def flush(self) -> None:
         (self.docker / "running.txt").write_text("\n".join(f"{s}" for s in self.running))

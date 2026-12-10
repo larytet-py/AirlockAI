@@ -90,7 +90,7 @@ def test_approvals_of_two_sessions_appear_oldest_first_with_tool_risk_owner_age(
     assert (n.tool, n.risk, n.owner) == ("kubectl.delete_pod", "mutating", "bob")
     assert 115 <= o.age <= 130 and 5 <= n.age <= 20
     api = env.client().get("/api/fleet/inbox").json()
-    assert api["count"] == 2 and [i["id"] for i in api["items"]] == [i.id for i in its] and api["by_kind"] == {"approval": 2, "proposal": 0, "done": 0, "paused": 0}
+    assert api["count"] == 2 and [i["id"] for i in api["items"]] == [i.id for i in its] and api["by_kind"] == {"approval": 2, "proposal": 0, "done": 0, "paused": 0, "net": 0}
     page = env.client().get("/inbox").text
     assert "kubectl.get_logs" in page and "kubectl.delete_pod" in page and "bob" in page and page.index("get_logs") < page.index("delete_pod")
     assert "<title>AirlockAI - Inbox (2)</title>" in page

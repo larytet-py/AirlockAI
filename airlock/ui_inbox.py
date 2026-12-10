@@ -25,7 +25,7 @@ CSS = """body{font:14px system-ui;margin:0}.inb td.args pre{margin:.2rem 0 0;fon
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AirlockAI - Inbox{title_n}</title>
 <style>{base_css}{kit_css}{css}</style>{nav}<main class=inb><p class=err>{error}</p><p class=okmsg>{info}</p>
 <h1 style="font-size:1.05rem;margin:0 0 .3rem">Needs you <span class=hint id=count>{count} waiting</span></h1>
-<p class=hint>Blocked calls, access requests and finished sessions, oldest first. Approve and Reject act on the existing approval files; Reject needs two clicks.</p>
+<p class=hint>Blocked calls, access requests and finished sessions, oldest first. Approve (a network request is allowed for one hour) and Reject act on the existing approval files and access requests; Reject needs two clicks.</p>
 {body}{kit}
 <script>setInterval(()=>{{if(document.querySelector('button.armed')||document.activeElement&&document.activeElement!==document.body)return;location.reload()}},10000)</script></main>"""
 
@@ -54,11 +54,11 @@ def row_html(i: IB.Item, can_decide: bool = True) -> str:
         risk = '<span class=hint>&ndash;</span>'
     else:
         args = json.dumps(i.args, indent=1, default=str)
-        what = (f'<b>{e(i.tool)}</b><div class=k>{e(i.kind)}{(" &middot; " + e(i.text)) if i.text else ""}</div>'
-                f'<pre>{e(args)}</pre>')
+        k = f'reason: {e(i.text) or "(none given)"}' if i.kind == "net" else f'{e(i.kind)}{(" &middot; " + e(i.text)) if i.text else ""}'
+        what = f'<b>{e(i.tool)}</b><div class=k>{k}</div><pre>{e(args)}</pre>'
         risk = chip({"read": "c-ok", "question": "c-warn"}.get(i.risk, "c-bad"), i.risk, title="risk of the call")
         acts = (_form(action, "approved", "Approve", cls="btn primary")
-                + (_form(action, "session", "For this session") if "session" in i.decisions else "")
+                + (_form(action, "session", "Until session stops" if i.kind == "net" else "For this session") if "session" in i.decisions else "")
                 + _form(action, "rejected", "Reject", arm="Reject?", confirm=True) + peek + replay) if can_decide else \
             f'<span class=hint>you can see this, not decide it</span> {peek}{replay}'
     return (f'<tr data-kind=inbox data-key="{e(i.id)}"><td class=args>{what}<td>{risk}<td>{e(i.session or "-")}<td>{e(i.owner)}'
@@ -73,6 +73,8 @@ def make_inbox(app: FastAPI, config_path, nav_html, base_css: str, guard=None) -
         its = IB.items(cfg)
 
         def may(i) -> bool:      # GOV-1: no buttons for a decision the user may not make (the server refuses it anyway)
+            if i.kind == "net":
+                return bool(i.decisions)
             if i.kind == "approval":
                 return fleet.can(me, "decide", IB.proposal_state(i.session) or {"id": i.session}, cfg)
             return IB.proposal_allowed(cfg, me, "decide", i.session) if i.kind == "proposal" else True
