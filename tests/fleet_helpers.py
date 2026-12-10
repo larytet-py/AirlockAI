@@ -27,9 +27,13 @@ class FakeDocker:
     def __init__(self, script=None):
         self.script = {tuple(k): v for k, v in (script or {}).items()}
         self.calls: list[tuple] = []
+        self.envs: list[dict | None] = []       # the `env=` of each call, parallel to `calls` (where a container's secret values may appear)
+        self.inputs: list[str | None] = []      # the `input=` (stdin) of each call
 
     def __call__(self, *args, check=True, input=None, env=None, timeout=None):
         self.calls.append(args)
+        self.envs.append(env)
+        self.inputs.append(input)
         out = next((v for k, v in self.script.items() if args[:len(k)] == k), "")
         rc, out, err = out if isinstance(out, tuple) else (0, out, "")
         return SimpleNamespace(returncode=rc, stdout=out, stderr=err)

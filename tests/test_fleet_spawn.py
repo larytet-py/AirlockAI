@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from airlock import audit, cli, envs, fleet, gwsession, nodeaccess, patternstore, session, sources, spawn, ui, ui_prod
+from airlock import audit, cli, envs, fleet, gwsession, mcpreg, nodeaccess, patternstore, session, sources, spawn, ui, ui_prod
 from airlock import config as C
 from airlock.config import ConfigError
 from fleet_helpers import FakeClock, FakeDocker, fake_approval, fake_session, write_hook_state
@@ -39,6 +39,9 @@ TEMPLATES = """templates:
     image: agent:wide
     egress: mirrors
 """
+MCPREG = """mcp_servers:
+  docs: {url: "https://mcp.example.test/mcp", tools: {search: read}}
+"""
 ROLES = """fleet:
   user_header: X-Remote-User
   default_visibility: private
@@ -65,6 +68,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(envs, "HOME", tmp_path)
     monkeypatch.setattr(envs, "kubectl_contexts", lambda timeout=10: ["uat-ctx"])
     monkeypatch.setattr(C, "EXTRA_SECRETS", set())
+    monkeypatch.setattr(mcpreg, "HOME", tmp_path)
+    for u in ("alice", "bob", "olga", "vera", "carol"):             # the owner's own token for the registry server of TEMPLATES
+        mcpreg.set_token(u, "docs", f"tok-{u}-0123456789")
     monkeypatch.setattr(session.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(session, "claude_oauth_token", lambda: None)
     monkeypatch.setenv("AIRLOCK_USER", "alice")
@@ -96,7 +102,7 @@ def env(tmp_path, monkeypatch):
     e.docker({("inspect",): "", ("stats",): ""})
 
     def conf(block=TEMPLATES):
-        cfgfile.write_text(BASE + block)
+        cfgfile.write_text(BASE + block + MCPREG)
         e.cfg = C.load_config(str(cfgfile))
         return e.cfg
     e.conf = conf

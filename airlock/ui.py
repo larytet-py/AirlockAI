@@ -20,7 +20,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from . import awsimport, fleet, inbox, nodeaccess, nodestats, session, sources, sshaccess
+from . import awsimport, fleet, inbox, mcpreg, nodeaccess, nodestats, session, sources, sshaccess
 from .ui_roles import (SHARED_HOST_NOTICE, Guard, arrange, filter_bar, header_row, matches_state, norm_group, norm_state, norm_who, quotas_html,
                        strip_html)
 from .ui_kit import (KIT_CSS, bar_btn, bcast_field, bulk_bar, chip, copy_pill, edit_name, kebab, kit_tail, menu, mi_act, mi_link, mi_post,
@@ -53,7 +53,7 @@ onclick="const f=document.getElementById('addnode');f.hidden=!f.hidden;if(!f.hid
 <h2>AI sessions <span class=hint>{sess_hint}</span> {prune} <span id=stamp class=hint></span></h2>
 <form id=sbulk method=post hidden></form>
 <div class=tablewrap><table id=sess aria-label="AI sessions" style="min-width:820px"><thead><tr><th style="width:2rem"><input type=checkbox class=selall data-for=sess aria-label="Select all sessions">
-<th>Session<th>Agent<th>Owner<th>CPU &middot; memory &middot; workspace<th>Node<th style="width:2.5rem"></tr></thead><tbody>{sessions}</tbody></table></div>
+<th>Session<th>Agent<th>Owner<th>MCP<th>CPU &middot; memory &middot; workspace<th>Node<th style="width:2.5rem"></tr></thead><tbody>{sessions}</tbody></table></div>
 {node_bar}{sess_bar}{kit}
 <script>
 const gb=b=>b>=2**30?(b/2**30).toFixed(1)+' GB':(b/2**20).toFixed(0)+' MB';
@@ -206,8 +206,15 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     return (f'<tr data-kind={kind} data-key="{e(sid)}" data-sid="{e(sid)}" data-life="{e(status)}" data-live=0 data-dead={1 if dead else 0} data-state="{e(fr.state)}" '
             f'data-nodes="{e(",".join(s.get("nodes", [])))}" data-targets="{e(",".join(s.get("nodes", [])) or s.get("environment", ""))}" data-rmform=act data-rmaction="{e(rm)}">'
             f'<td>{tick}'
-            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}{wake}{kill}<td data-f=owner>{owner}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
+            f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}{wake}{kill}<td data-f=owner>{owner}<td data-f=mcp>{mcp_cell(fr)}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
             f'<td>{kebab(name or sid) + menu(name or sid, items) if items else ""}</tr>')
+
+
+def mcp_cell(fr) -> str:
+    """The MCP column (MCP-3): the ids of the servers connected to the session, as text (a link to the MCP page when there are any)."""
+    if not fr.mcp:
+        return '<span class=hint>&ndash;</span>'
+    return f'<a class=lnk href="/mcp" title="MCP servers of this session">{e(", ".join(fr.mcp))}</a>'
 
 
 def prune_button(action: str, dead: int) -> str:
@@ -241,6 +248,7 @@ def nav_html(active: str) -> str:
             f'<a class="tab prod{" on" if active == "prod" else ""}" href="/prod{"#waiting" if waiting else ""}">PROD {badge(n_prod)}{wait}</a>'
             f'<a class="tab{" on" if active == "inbox" else ""}" href="/inbox">Inbox {needs}</a>'
             f'<a class="tab{" on" if active == "nodes" else ""}" href="/nodes">Nodes</a>'
+            f'<a class="tab{" on" if active == "mcp" else ""}" href="/mcp">MCP</a>'
             + (f'<a class="tab{" on" if active == "spawn" else ""}" href="/spawn">Spawn</a>' if fleet.can_start(user, cfg) else "") +
             f'<a class="tab{" on" if active == "settings" else ""}" href="/settings">Settings</a>'
             f'<small>{"Mode 2: gateway" if active == "prod" else "Mode 1: sandbox" if active == "ec2" else ""}</small></nav>')
@@ -415,7 +423,7 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
             srows += session_row(s, kind="sess", form="sbulk", rm="/sessions/bulk-remove", stop="/sessions/bulk-stop", metrics=metrics,
                                  where=", ".join(s["nodes"]), fr=frs.get(s["id"]))
         if not srows:
-            srows = ('<tr><td colspan=7 class=hint style="text-align:center;padding:1rem">'
+            srows = ('<tr><td colspan=8 class=hint style="text-align:center;padding:1rem">'
                      + ("No AI sessions. Tick a node that is up and click Start session." if not state else "No AI sessions in this state.") + '</tr>')
         if not adm:
             aws_link = ""
@@ -953,8 +961,14 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
             return
         await ws.accept()
         argv = ["docker", "exec", "-it", "-e", "TERM=xterm-256color", "-e", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1", f"air-agent-{sid}", *commands.get(cmd, commands["shell"])]
+        try:
+            tok_args, tok_env = mcpreg.exec_env(session.load_state(sid))     # the OWNER's tokens, by name; the values only in the child's environment
+        except Exception:                                                      # noqa: BLE001 - no token store: the terminal still opens
+            tok_args, tok_env = [], {}
+        argv[argv.index(f"air-agent-{sid}"):argv.index(f"air-agent-{sid}")] = tok_args
         pid, fd = pty.fork()
         if pid == 0:
+            os.environ.update(tok_env)
             os.execvp("docker", argv)
         loop = asyncio.get_running_loop()
         q: asyncio.Queue[bytes] = asyncio.Queue()
@@ -1008,4 +1022,6 @@ td,th{{border-bottom:1px solid #8884;padding:.4rem;text-align:left}}.err{{color:
     make_spawn(app, config_path, nav_html, BASE_CSS, start_async, guard)
     from .ui_nodes import make_nodes
     make_nodes(app, config_path, nav_html, BASE_CSS, guard)
+    from .ui_mcp import make_mcp
+    make_mcp(app, config_path, nav_html, BASE_CSS, guard)
     return app

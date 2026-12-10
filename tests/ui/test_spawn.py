@@ -27,7 +27,7 @@ def test_spawn_page_shows_template_cards_and_the_form(app, page_for, width):
     page = page_for(app, width=width)
     visit(page, app, "/spawn", width, "spawn-cards")
     cards = page.locator("label.card")
-    assert cards.count() == 2
+    assert cards.count() == 3
     assert "One agent, model API only" in cards.first.inner_text() and "agent:dev" in cards.first.inner_text()
     assert cards.first.locator("input[type=radio]").is_checked()
     cards.nth(1).click()                                                  # choosing a card selects it

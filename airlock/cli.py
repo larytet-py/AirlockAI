@@ -34,7 +34,8 @@ def cmd_validate(a, cfg) -> int:
                 return 1
     print(f"ok: {len(cfg.nodes)} nodes, {len(cfg.operations)} operations, "
           f"{len(cfg.environments)} environments, {len(cfg.query_patterns)} query patterns"
-          + (f", {len(cfg.templates)} templates" if cfg.templates else ""))
+          + (f", {len(cfg.templates)} templates" if cfg.templates else "")
+          + (f", {len(cfg.mcp_servers)} MCP servers" if cfg.mcp_servers else ""))
     return 0
 
 
@@ -196,7 +197,13 @@ def cmd_session(a, cfg) -> int:
         cmd = a.command or session.CLAUDE_CMD
         if cmd[0] == "bash":  # a shell starts in /src (the mounted source), falling back to /workspace
             cmd = ["bash", "-lc", "cd /src 2>/dev/null || cd /workspace; exec bash -l"]
-        os.execvp("docker", ["docker", "exec", "-it", "-e", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1", f"air-agent-{a.id}", *cmd])
+        from . import mcpreg
+        try:
+            tok_args, tok_env = mcpreg.exec_env(session.load_state(a.id))     # the OWNER's MCP tokens, by name (values in the environment only)
+        except ConfigError:
+            tok_args, tok_env = [], {}
+        os.environ.update(tok_env)
+        os.execvp("docker", ["docker", "exec", "-it", "-e", "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1", *tok_args, f"air-agent-{a.id}", *cmd])
     return 0
 
 
@@ -287,6 +294,74 @@ def cmd_kill(a, cfg) -> int:
     for p in st.get("needs_cleanup") or []:
         print(f"  key not revoked on {p['node']}: {p['error']}. Run `airlock sweep` once it is reachable", file=sys.stderr)
     return 1 if st.get("needs_cleanup") else 0
+
+
+def _read_token(env_name: str) -> str:
+    """A token for `airlock mcp token set`: from the named environment variable, else from stdin (a prompt without echo when stdin is a
+    terminal). Never from the command line, so it is not in the process list or the shell history."""
+    if env_name:
+        v = os.environ.get(env_name, "")
+        if not v.strip():
+            raise ConfigError(f"the environment variable {env_name} is not set or empty")
+        return v
+    if sys.stdin.isatty():
+        import getpass
+        return getpass.getpass("MCP token (not shown): ")
+    return sys.stdin.readline()
+
+
+def cmd_mcp(a, cfg) -> int:
+    """MCP registry (docs/fleet/FLEET_SRS.md MCP-1, 3, 6, 7): list, token set|remove, connect, disconnect. The acting user is the
+    controller's own user; the token store is that user's own file."""
+    from . import mcpreg
+    me = session.current_user()
+    args = list(a.args)
+    if a.action == "list":
+        snap = mcpreg.snapshot(cfg, me)
+        if a.json:
+            print(json.dumps(snap, indent=2))
+            return 0
+        if not snap["servers"]:
+            print("no MCP servers (add mcp_servers: to the config)")
+        for s in snap["servers"]:
+            tok = "-" if s["token_set"] is None else ("token set" if s["token_set"] else "NO TOKEN (airlock mcp token set " + s["id"] + ")")
+            print(f"{s['id']:16} {'PROD ' if s['production'] else '     '}{s['auth']:13} {s['url']}  {tok}")
+            for t in s["tools"]:
+                print(f"    {t['name']:28} {t['risk']:9} {t['policy']}")
+            for u in s["used_by"]:
+                print(f"    used by {u['id']} ({u['owner']})")
+        return 0
+    if a.action == "token":
+        if len(args) != 2 or args[0] not in ("set", "remove"):
+            raise ConfigError("usage: airlock mcp token set ID [--env VARIABLE]   (the value comes from stdin or the variable, never an argument)\n"
+                              "       airlock mcp token remove ID")
+        sid = args[1]
+        if args[0] == "set":
+            reg = mcpreg.servers(cfg)
+            env_name = a.env or ""
+            if not env_name and sys.stdin.isatty():           # interactive: the server's own token_env, when that variable is set, saves the prompt
+                te = (reg.get(sid) or {}).get("token_env") or ""
+                env_name = te if te and os.environ.get(te, "").strip() else ""
+            mcpreg.set_token(me, sid, _read_token(env_name), cfg)
+            from .audit import Audit
+            Audit("settings").log("cli", "mcp.token_set", user=me, server=sid)
+            print(f"token for {sid} saved for {me}")
+        else:
+            gone = mcpreg.remove_token(me, sid)
+            if gone:
+                from .audit import Audit
+                Audit("settings").log("cli", "mcp.token_remove", user=me, server=sid)
+            print(f"token for {sid} " + ("removed" if gone else "was not set"))
+        return 0
+    if a.action in ("connect", "disconnect"):
+        if len(args) != 2:
+            raise ConfigError(f"usage: airlock mcp {a.action} SESSION SERVER")
+        sid = _session_id(args[0])
+        st = (mcpreg.connect if a.action == "connect" else mcpreg.disconnect)(cfg, sid, args[1], me)
+        done = "connected" if a.action == "connect" else "disconnected"
+        print(f"session {sid}: {done} {args[1]}; servers now: {', '.join(st.get('mcp') or []) or 'none'}")
+        return 0
+    raise ConfigError("usage: airlock mcp list | token set|remove ID | connect SESSION ID | disconnect SESSION ID")
 
 
 def cmd_image(a, cfg) -> int:
@@ -673,6 +748,11 @@ def main(argv=None) -> None:
     sd = sub.add_parser("send", help="type text into a session's terminal and press Enter (audited)")
     sd.add_argument("session", help="session id or name")
     sd.add_argument("text", nargs="+", help="the text (several words are joined with spaces)")
+    mc = sub.add_parser("mcp", help="MCP servers of the registry: list, token set|remove, connect, disconnect")
+    mc.add_argument("action", choices=["list", "token", "connect", "disconnect"])
+    mc.add_argument("args", nargs="*")
+    mc.add_argument("--env", help="token set: read the token from this environment variable (default: standard input)")
+    mc.add_argument("--json", action="store_true")
     te = sub.add_parser("test", help="policy self-checks of the gateway")
     te.add_argument("--env")
     u = sub.add_parser("ui")
@@ -686,7 +766,7 @@ def main(argv=None) -> None:
                 "image": lambda: cmd_image(a, cfg), "envs": lambda: cmd_envs(a, cfg), "ssh": lambda: cmd_ssh(a, cfg), "patterns": lambda: cmd_patterns(a, cfg),
                 "proposals": lambda: cmd_proposals(a, cfg), "stats": lambda: cmd_stats(a, cfg),
                 "approvals": lambda: cmd_approvals(a, cfg), "fleet": lambda: cmd_fleet(a, cfg), "inbox": lambda: cmd_inbox(a, cfg), "peek": lambda: cmd_peek(a, cfg), "send": lambda: cmd_send(a, cfg), "spawn": lambda: cmd_spawn(a, cfg),
-                "kill": lambda: cmd_kill(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
+                "kill": lambda: cmd_kill(a, cfg), "mcp": lambda: cmd_mcp(a, cfg), "test": lambda: cmd_test(a, cfg), "ui": lambda: cmd_ui(a, cfg)}[a.cmd]()
     except (ConfigError, RuntimeError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         code = 2

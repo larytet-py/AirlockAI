@@ -2,12 +2,12 @@
 
 The harness runs in a tmux session `main` inside the agent container (session.CLAUDE_CMD). Everything here goes through
 `docker exec air-agent-<sid> tmux ...` with every value as its own argv element (never a shell), the output passes through
-`redact()` and has ANSI escapes and control characters removed, and every send is audited as `session.send` with the user."""
+`redact()` and has ANSI escapes and control characters removed, lines of MCP tool use are labelled untrusted (MCP-9), and every send is audited as `session.send` with the user."""
 from __future__ import annotations
 
 import re
 
-from . import fleet, session
+from . import fleet, mcpreg, session
 from .audit import Audit
 from .config import ConfigError, redact
 
@@ -78,7 +78,7 @@ def peek(sid: str, lines: int = LINES_DEFAULT, *, user: str | None = None, cfg=N
     text = redact(clean(p.stdout or "")).rstrip("\n")
     if len(text) > OUTPUT_CAP:
         text = f"[... truncated: showing the last {OUTPUT_CAP} characters ...]\n" + text[-OUTPUT_CAP:]
-    return text
+    return mcpreg.label_pane(text)[0]          # MCP-9: lines that show MCP tool calls or results get an "untrusted" label
 
 
 def send(sid: str, text: str, user: str, cfg=None) -> None:

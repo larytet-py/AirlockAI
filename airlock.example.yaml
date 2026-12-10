@@ -62,9 +62,22 @@ nodes:
 #     budget_usd: 5                   # recorded on the session; a spawn may ask for less, never more (a hard stop is phase 2)
 #     idle_sleep_s: 3600              # an idle session is put to sleep (stopped, workspace kept) after this long
 #     remove_after_s: 86400           # and removed this long after it fell asleep
-#     mcp: []                         # MCP server ids (used from the MCP registry onwards)
+#     mcp: [docs]                     # ids of mcp_servers: below; a spawn may narrow the list, never extend it
 #     secrets: []                     # secret names: validated, not used yet
 #     setup: ""                       # setup script: validated, not run in phase 1
+
+# MCP registry (optional): the servers a template may give its sessions, see README "MCP servers". Never a token value here:
+# `token_env` is the NAME of a variable that `airlock mcp token set docs` may read; the token itself lives in your own 0600 store.
+# A session gets only its template's servers, with its owner's token, and its egress gains each server's host and nothing else.
+# mcp_servers:
+#   docs:
+#     name: Docs
+#     url: "https://mcp.example.test/mcp"   # http or https; no credentials, query or fragment
+#     auth: token                           # token | oauth-gateway
+#     production: false                     # true: read tools allow, mutating tools ask (the defaults)
+#     token_env: DOCS_TOKEN
+#     tools: {search: read, publish: mutating}
+#     policy: {publish: ask}                # off | allow | ask per tool
 
 integrations:
   # Import my instances: `airlock nodes import-aws` (read-only ec2:DescribeInstances, matched on USER_NAME).

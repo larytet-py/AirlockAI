@@ -14,7 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import kubecreds, runner, sources, sshaccess
+from . import kubecreds, mcpreg, runner, sources, sshaccess
 from .audit import Audit
 from .config import HOME, Config, ConfigError, MissingSecret, redact
 from .envs import Environment, environment, load_secrets
@@ -88,6 +88,7 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
     config_path = Path(config_path or os.environ.get("AIRLOCK_CONFIG") or HOME / "airlock.yaml").resolve()
     from . import fleet as fleetmod
     ff = fleet_fields(**(fleet or {}))
+    prep = mcpreg.prepare(cfg, ff["owner"], ff["mcp"])     # MCP-2, MCP-7: unknown server or no token of the OWNER: refused before anything starts
     sid = resume or secrets.token_hex(4)
     token = secrets.token_urlsafe(32)
     with fleetmod.START_LOCK:       # LIF-7: the limit check and the record of the new session are one step
@@ -118,14 +119,16 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
         network_create(outbound)
         st["networks"] = [internal, outbound]
         # egress proxy: model API only
-        allow = [f"{h}:443" for h in (cfg.defaults.get("egress", {}).get("model_api") or MODEL_API)]
+        base_allow = [f"{h}:443" for h in (cfg.defaults.get("egress", {}).get("model_api") or MODEL_API)]
+        mcpreg.apply_start(st, prep, base_allow)          # `.mcp.json`, the egress file and the allowlist: the template's servers and their hosts only
+        allow = st["allow"]
         eg = f"air-egress-{sid}"
         docker("run", "-d", "--name", eg, "--network", outbound, "--user", "65534:65534", "--read-only", "--cap-drop", "ALL",
-               "--security-opt", "no-new-privileges", "-e", f"ALLOW={','.join(allow)}", "-v", f"{PROXY_SRC}:/egress_proxy.py:ro",
+               "--security-opt", "no-new-privileges", "-e", f"ALLOW={','.join(base_allow)}", *mcpreg.egress_args(sid),
+               "-v", f"{PROXY_SRC}:/egress_proxy.py:ro",
                EGRESS_IMAGE, "python", "/egress_proxy.py")
         st["containers"].append(eg)
         docker("network", "connect", "--alias", "egress", internal, eg)
-        st["allow"] = allow
         # gateway: credentials live here and only here
         gw = f"air-gateway-{sid}"
         ex_env = {}
@@ -168,7 +171,8 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
                 "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN": "1"}   # classic renderer: normal terminal selection and copy
         aargs = ["run", "-d", "--name", ag, "--network", internal, "--user", f"{os.getuid()}:{os.getgid()}", "--read-only",
                  "--tmpfs", "/tmp", "--tmpfs", f"/home/agent:uid={os.getuid()},gid={os.getgid()}", "--cap-drop", "ALL",
-                 "--security-opt", "no-new-privileges", "--pids-limit", "512", "-v", f"{ws}:/workspace", *sources.docker_args(st["sources"]), "-e", "MCP_TOKEN"]
+                 "--security-opt", "no-new-privileges", "--pids-limit", "512", "-v", f"{ws}:/workspace", *sources.docker_args(st["sources"]), "-e", "MCP_TOKEN",
+                 *[x for n in prep.names for x in ("-e", n)]]
         if env.isolation == "gvisor":
             aargs += ["--runtime", "runsc"]
         ltoken = model_login_args(aargs, d, audit, model_login)
@@ -178,7 +182,7 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
         for k, v in aenv.items():
             aargs += ["-e", f"{k}={v}"]
         docker(*aargs, image, "sleep", "infinity",
-               env={**os.environ, "MCP_TOKEN": token, **({"CLAUDE_CODE_OAUTH_TOKEN": ltoken} if ltoken else {})})
+               env={**os.environ, "MCP_TOKEN": token, **prep.env, **({"CLAUDE_CODE_OAUTH_TOKEN": ltoken} if ltoken else {})})
         st["containers"].append(ag)
         finish_model_login(ag, d, ltoken)
         st["ssh"] = sshaccess.provision(sid)

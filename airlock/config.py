@@ -204,6 +204,112 @@ def check_templates(v: dict) -> dict:
             raise ValueError(f"{w}.description must be text of at most 300 characters")
     return v
 
+MCP_SERVER_KEYS = {"name", "url", "auth", "production", "tools", "policy", "token_env"}
+MCP_AUTH = ("token", "oauth-gateway")
+MCP_RISKS = ("read", "mutating")
+MCP_POLICIES = ("off", "allow", "ask")
+MCP_SECRET_LIKE = re.compile(r"(token|password|passwd|secret|api_?key|bearer|credential|authorization)", re.I)
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+MCP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+MCP_TOOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+
+
+def mcp_env_name(server_id: str) -> str:
+    """The container variable that carries the token of one server: MCP_TOKEN_<ID> (upper case, other characters become `_`)."""
+    return "MCP_TOKEN_" + re.sub(r"[^A-Za-z0-9]", "_", server_id).upper()
+
+
+def mcp_policy(p):
+    """A policy as written in the file: YAML 1.1 reads an unquoted `off` as the boolean false, which here means `off`."""
+    return "off" if p is False else p
+
+
+def mcp_default_policy(production: bool, risk: str) -> str:
+    """MCP-1: a production server asks before a mutating tool and allows the read tools; other servers allow both."""
+    return "ask" if production and risk == "mutating" else "allow"
+
+
+def check_mcp_servers(v) -> dict:
+    """The optional `mcp_servers:` block (docs/fleet/FLEET_SRS.md MCP-1): `{id: {name, url, auth, production, tools, policy, token_env}}`.
+    Unknown keys, unknown tools in `policy`, bad risks or policies and a missing or unsafe URL are refused, each message names the server
+    and the key. No token values in the file: a key that looks like a secret is refused, `token_env` is only the NAME of an environment
+    variable, and the URL may not carry credentials. A refused value is never echoed in the message (it might be a pasted secret)."""
+    if not isinstance(v, dict):
+        raise ValueError("mcp_servers must be a mapping of server id to its settings")
+    from urllib.parse import urlsplit
+    envs: dict[str, str] = {}
+    for sid, s in v.items():
+        w = f"mcp_servers.{sid}"
+        if not isinstance(sid, str) or not MCP_ID_RE.match(sid):
+            raise ValueError("mcp_servers: bad server id (letters, digits, dot, dash, underscore)")
+        if sid in ("airlock", "airlock-git"):
+            raise ValueError(f"{w}: the id {sid!r} is reserved for the session's own gateway server")
+        if not isinstance(s, dict):
+            raise ValueError(f"{w} must be a mapping")
+        for k in s:
+            if k not in MCP_SERVER_KEYS:
+                if isinstance(k, str) and MCP_SECRET_LIKE.search(k):
+                    raise ValueError(f"{w}.{k}: no token or password values in the config file; name an environment variable with token_env "
+                                     "and store the value with `airlock mcp token set`")
+                raise ValueError(f"{w}: unknown key {str(k)[:40]!r}")
+        if "url" not in s:
+            raise ValueError(f"{w}: missing required key url (the server's host is the only host the session may reach for it)")
+        url = s["url"]
+        try:
+            u = urlsplit(url) if isinstance(url, str) else None
+            port = u.port if u else None
+        except ValueError:
+            u, port = None, None
+        if not u or u.scheme not in ("http", "https") or not u.hostname:
+            raise ValueError(f"{w}.url must be an http or https URL with a host")
+        if u.username or u.password or u.query or u.fragment or port == 0:
+            raise ValueError(f"{w}.url must not carry credentials, a query or a fragment")
+        if "name" in s and (not isinstance(s["name"], str) or not s["name"].strip() or len(s["name"]) > 80):
+            raise ValueError(f"{w}.name must be text of 1 to 80 characters")
+        auth = s.get("auth", "token")
+        if auth not in MCP_AUTH:
+            raise ValueError(f"{w}.auth must be one of {', '.join(MCP_AUTH)}")
+        if "production" in s and not isinstance(s["production"], bool):
+            raise ValueError(f"{w}.production must be true or false")
+        if "token_env" in s:
+            te = s["token_env"]
+            if not isinstance(te, str) or not ENV_NAME_RE.match(te):
+                raise ValueError(f"{w}.token_env must be the NAME of an environment variable (never a token value)")
+            if auth != "token":
+                raise ValueError(f"{w}.token_env only applies to auth: token")
+        tools = s.get("tools", {})
+        if not isinstance(tools, dict):
+            raise ValueError(f"{w}.tools must be a mapping of tool name to read or mutating")
+        for t, risk in tools.items():
+            if not isinstance(t, str) or not MCP_TOOL_RE.match(t):
+                raise ValueError(f"{w}.tools: bad tool name {str(t)[:40]!r}")
+            if risk not in MCP_RISKS:
+                raise ValueError(f"{w}.tools.{t}: risk must be one of {', '.join(MCP_RISKS)}")
+        policy = s.get("policy", {})
+        if not isinstance(policy, dict):
+            raise ValueError(f"{w}.policy must be a mapping of tool name to off, allow or ask")
+        for t, pol in policy.items():
+            if t not in tools:
+                raise ValueError(f"{w}.policy: unknown tool {str(t)[:40]!r} (not listed under tools)")
+            if mcp_policy(pol) not in MCP_POLICIES:
+                raise ValueError(f"{w}.policy.{t}: must be one of {', '.join(MCP_POLICIES)}")
+        env = mcp_env_name(sid)
+        if env in envs:
+            raise ValueError(f"{w}: its token variable {env} is the same as the one of {envs[env]!r}; rename one of the ids")
+        envs[env] = sid
+    return v
+
+
+def check_template_mcp(templates: dict, servers: dict) -> None:
+    """With a registry, every `mcp` id of a template must name a server in it (without one, the lists are not checked: they were
+    free text before the registry existed)."""
+    if not servers:
+        return
+    for name, t in templates.items():
+        bad = [m for m in (t.get("mcp") or []) if m not in servers]
+        if bad:
+            raise ValueError(f"templates.{name}.mcp: unknown server(s) {', '.join(bad)}; known: {', '.join(servers)}")
+
 
 class Config(Strict):
     version: Literal[1] = 1
@@ -216,6 +322,7 @@ class Config(Strict):
     integrations: dict[str, Any] = {}
     fleet: dict[str, Any] = {}      # optional: see FLEET_KEYS and check_fleet above
     templates: dict[str, Any] = {}  # optional: session templates, see check_templates above
+    mcp_servers: dict[str, Any] = {}  # optional: the MCP registry, see check_mcp_servers above
 
     @field_validator("fleet")
     @classmethod
@@ -226,6 +333,16 @@ class Config(Strict):
     @classmethod
     def _check_templates(cls, v):
         return check_templates(v)
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _check_mcp_servers(cls, v):
+        return check_mcp_servers(v)
+
+    @model_validator(mode="after")
+    def _check_template_mcp(self):
+        check_template_mcp(self.templates, self.mcp_servers)
+        return self
 
     def node(self, name: str) -> Node:
         for n in self.nodes:
@@ -287,9 +404,32 @@ def default_path() -> Path:
     return Path(os.environ.get("AIRLOCK_CONFIG") or HOME / "airlock.yaml")
 
 
+def _duplicate_servers(text: str) -> list[str]:
+    """Ids that appear twice under the top-level `mcp_servers:` (YAML would silently keep the last one, and that could swap a server's URL)."""
+    try:
+        root = yaml.compose(text)
+    except yaml.YAMLError:
+        return []
+    if not isinstance(root, yaml.MappingNode):
+        return []
+    for k, v in root.value:
+        if getattr(k, "value", None) == "mcp_servers" and isinstance(v, yaml.MappingNode):
+            seen, dup = set(), []
+            for kk, _ in v.value:
+                if kk.value in seen:
+                    dup.append(kk.value)
+                seen.add(kk.value)
+            return dup
+    return []
+
+
 def _read(path: Path) -> dict[str, Any]:
     text = path.read_text()
     data = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    if path.suffix != ".json":
+        dup = _duplicate_servers(text)
+        if dup:
+            raise ConfigError(f"{path}: mcp_servers lists the id {dup[0]!r} twice")
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -332,6 +472,11 @@ def load_config(path: str | Path | None = None) -> Config:
     secrets = find_literal_secrets(raw)
     if secrets:
         raise ConfigError("literal value in secret field (use ${VAR} or secret:<name>): " + ", ".join(secrets))
+    if "mcp_servers" in raw:     # before pydantic: its messages echo the input, and a bad value here may be a pasted token
+        try:
+            check_mcp_servers(raw["mcp_servers"])
+        except ValueError as e:
+            raise ConfigError(f"{path}: {e}") from None
     dex = (raw.get("defaults") or {}).get("exec", {})
     for n in raw.get("nodes", []):
         n["exec"] = {**dex, **(n.get("exec") or {})}
@@ -501,7 +646,12 @@ def secret_values() -> list[str]:
         t = claude_oauth_token()
     except ConfigError:
         t = None
-    return vals + ([t] if t else [])
+    try:
+        from . import mcpreg
+        extra = mcpreg.stored_secret_values()
+    except Exception:       # noqa: BLE001 - redaction must never fail because the token store is unreadable
+        extra = []
+    return vals + ([t] if t else []) + extra
 
 
 def redact(text: str) -> str:

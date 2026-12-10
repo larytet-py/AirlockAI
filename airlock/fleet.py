@@ -146,13 +146,14 @@ def detached(sid: str) -> bool:
 #   operator  listed in fleet.users as operator         every action on every session
 #   viewer    listed in fleet.users as viewer           see and peek a session whose visibility is team or everyone
 #   stranger  anyone else                               see and peek a session whose visibility is everyone
-# `private` sessions are visible to the owner and the operators only. Actions: see peek send stop kill decide rename admin.
+# `private` sessions are visible to the owner and the operators only. Actions: see peek send stop kill decide rename mcp admin
+# (`mcp`: connect or disconnect an MCP server of a running session, owner and operators like `stop`).
 # `admin` is not about one session: it is the right to edit nodes, environments, source folders and other shared settings. Operators
 # only (an owner of a session is not an admin); `row` is ignored for it.
 # Without a `fleet.users`, `fleet.user_header` or `fleet.default_visibility` the console is single-user and everything is allowed.
 
 CFG: contextvars.ContextVar = contextvars.ContextVar("airlock_request_config", default=None)   # the Config of the web request, if any
-ACTIONS = ("see", "peek", "send", "stop", "kill", "decide", "rename", "admin")
+ACTIONS = ("see", "peek", "send", "stop", "kill", "decide", "rename", "mcp", "admin")
 ANONYMOUS = "?"                 # a header value that is not a user name: acts as a stranger, never as the controller's own user
 START_LOCK = threading.Lock()   # makes "check the limits, then record the new session" one step (parallel starts in the UI)
 

@@ -131,6 +131,8 @@ Size: large.
 
 Follow-up from F6: Wake restarts a slept session without the `mirrors` egress profile because the session record does not store `egress` (the safe direction: narrower); record the profile in `fleet_fields` when a template sets it and pass it on wake. The Wake of a session whose node was removed from the config fails with the start error and stays asleep.
 
+Follow-ups from F7: MCP `ask`/`off` policies are recorded but not enforced on direct connections (needs the gateway, phase 2, MCP-4); a `claude` already running in a pane must be restarted to see a connected server's token; sessions started before F7 have no egress file and refuse connect until restarted; spawn does not pre-check the owner's tokens in `plan()` (the start refuses and reports "started 0 of N"): pre-check and say which server lacks a token.
+
 ### F8. Changes, collisions and gate (CHG-1, 2, 3)
 
 Goal: see what an agent changed, avoid two agents editing the same file, and know if it is fit to merge.

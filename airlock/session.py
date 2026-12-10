@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import gitmcp, nodeaccess, sources, sshaccess
+from . import gitmcp, mcpreg, nodeaccess, sources, sshaccess
 from .audit import Audit
 from .config import HOME, Config, ConfigError, Node, claude_oauth_token, redact, resolve
 from .runner import KNOWN_HOSTS
@@ -31,11 +31,12 @@ PROXY_SRC = Path(__file__).with_name("egress_proxy.py")
 # `claude` for attach and the UI: starts in /src next to the code like a shell does, so it cannot pick up /workspace/CLAUDE.md;
 # pass the session instructions (and a gateway session's MCP server) explicitly, as the ssh profile does.
 _CLAUDE_SCRIPT = ('cd /src 2>/dev/null || cd /workspace; '
-                  'if [ -f /workspace/.mcp.json ]; then exec claude --mcp-config /workspace/.mcp.json '
-                  '--append-system-prompt "$(cat /workspace/AIRLOCK_ENV.md 2>/dev/null)" "$@"; '
-                  'elif [ -f /workspace/.mcp-git.json ]; then exec claude --mcp-config /workspace/.mcp-git.json '
-                  '--append-system-prompt "$(cat /workspace/AIRLOCK_NODES.md)" "$@"; '
-                  'elif [ -f /workspace/AIRLOCK_NODES.md ]; then exec claude --append-system-prompt "$(cat /workspace/AIRLOCK_NODES.md)" "$@"; fi; '
+                  # every MCP config of the session: `.mcp.json` (the gateway of a PROD session and the registry servers of the
+                  # template, written by airlock/mcpreg.py) and `.mcp-git.json` (the git MCP of a sandbox session)
+                  'c=""; for f in /workspace/.mcp.json /workspace/.mcp-git.json; do [ -f "$f" ] && c="$c $f"; done; '
+                  'p=/workspace/AIRLOCK_ENV.md; [ -f "$p" ] || p=/workspace/AIRLOCK_NODES.md; '
+                  'if [ -n "$c" ] || [ -f "$p" ]; then exec claude ${c:+--mcp-config $c} '
+                  '--append-system-prompt "$(cat "$p" 2>/dev/null)" "$@"; fi; '
                   'exec claude "$@"')
 CLAUDE_ARGS = ["claude", "--dangerously-skip-permissions"]
 # The old command, used as is when the image has no tmux (images built before the fleet console).
@@ -194,12 +195,12 @@ def current_user() -> str:
 
 def fleet_fields(owner: str | None = None, group: str = "", template: str = "", parent: str | None = None,
                  mcp: list[str] | None = None, budget_usd: float | None = None, ttl: dict | None = None,
-                 task: str = "", name: str = "", harness: str = "") -> dict:
+                 task: str = "", name: str = "", harness: str = "", egress: str = "") -> dict:
     """Optional fleet fields of the session state (docs/fleet/FLEET_SRS.md section 7), set at start. Old records lack them.
-    `task`, `name` and `harness` are written only when given (a spawn sets them)."""
+    `task`, `name`, `harness` and `egress` (the template's egress profile, so a wake keeps `mirrors`) are written only when given."""
     out = {"owner": owner or current_user(), "group": group, "template": template, "parent": parent, "mcp": list(mcp or []),
            "budget_usd": budget_usd, "ttl": ttl, "seen": {}}
-    out.update({k: v for k, v in (("task", task), ("name", name), ("harness", harness)) if v})
+    out.update({k: v for k, v in (("task", task), ("name", name), ("harness", harness), ("egress", egress)) if v})
     return out
 
 
@@ -355,6 +356,9 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
     nodeaccess.require_login()
     from . import fleet as fleetmod
     ff = fleet_fields(**(fleet or {}))
+    if mirrors:
+        ff.setdefault("egress", "mirrors")
+    prep = mcpreg.prepare(cfg, ff["owner"], ff["mcp"])     # MCP-2, MCP-7: unknown server or no token of the OWNER: refused before anything starts
     sid = resume or secrets.token_hex(4)
     with fleetmod.START_LOCK:       # LIF-7: the limit check and the record of the new session are one step
         fleetmod.check_start(cfg, ff["owner"], node_names)
@@ -384,8 +388,9 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
             st.setdefault("access", {})[n.name] = {"expires": acc.expires}
             save_state(st)
         write_session_files(st, nodes, ips)
-        allow = allowlist(cfg, nodes, ips, mirrors)
-        st["allow"] = allow
+        base_allow = allowlist(cfg, nodes, ips, mirrors)
+        mcpreg.apply_start(st, prep, base_allow)         # `.mcp.json`, the egress file and the allowlist: the template's servers and their hosts only
+        allow = st["allow"]
         internal, outbound = f"air-{sid}", f"air-out-{sid}"
         network_create(internal, internal=True)
         network_create(outbound)
@@ -404,8 +409,8 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
             write_session_files(st, nodes, ips)
         eg = f"air-egress-{sid}"
         docker("run", "-d", "--name", eg, "--network", outbound, "--user", "65534:65534", "--read-only",
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", f"ALLOW={','.join(allow)}", *relay,
-               "-v", f"{PROXY_SRC}:/egress_proxy.py:ro", EGRESS_IMAGE, "python", "/egress_proxy.py")
+               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", f"ALLOW={','.join(base_allow)}", *relay,
+               *mcpreg.egress_args(sid), "-v", f"{PROXY_SRC}:/egress_proxy.py:ro", EGRESS_IMAGE, "python", "/egress_proxy.py")
         st["containers"].append(eg)
         docker("network", "connect", "--alias", "egress", internal, eg)
         ag = f"air-agent-{sid}"
@@ -418,14 +423,14 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
         if gtoken:
             env["MCP_URL"] = f"http://egress:{gitmcp.PORT_RELAY}/mcp/"
         args = ["run", "-d", "--name", ag, "--network", internal, "--user", f"{os.getuid()}:{os.getgid()}",
-                *(["-e", "MCP_TOKEN"] if gtoken else []), "--read-only", "--tmpfs", "/tmp", "--tmpfs", f"/home/agent:uid={os.getuid()},gid={os.getgid()}",
+                *(["-e", "MCP_TOKEN"] if gtoken else []), *[x for n in prep.names for x in ("-e", n)], "--read-only", "--tmpfs", "/tmp", "--tmpfs", f"/home/agent:uid={os.getuid()},gid={os.getgid()}",
                 "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "512",
                 "-v", f"{d}:/airlock:ro", "-v", f"{ws}:/workspace", *sources.docker_args(st["sources"])]
         token = model_login_args(args, d, audit, model_login)
         for k, v in env.items():
             args += ["-e", f"{k}={v}"]
         docker(*args, image, "sleep", "infinity", env={**os.environ, **({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {}),
-                                                         **({"MCP_TOKEN": gtoken} if gtoken else {})})
+                                                         **({"MCP_TOKEN": gtoken} if gtoken else {}), **prep.env})
         st["containers"].append(ag)
         finish_model_login(ag, d, token)
         st["ssh"] = sshaccess.provision(sid)
@@ -448,6 +453,8 @@ def stop_session(cfg: Config, sid: str) -> dict:
     audit = Audit(sid)
     st["status"] = "stopping"
     save_state(st)
+    if mcpreg.revoke(cfg, sid, "stop"):       # MCP-6: the session's MCP access goes first; the record changed, so read it again
+        st = load_state(sid)
     gitmcp.stop((st.get("gitmcp") or {}).get("pid"))
     for c in st.get("containers", []):
         docker("rm", "-f", c, check=False)
@@ -753,9 +760,10 @@ def sweep(cfg: Config) -> dict[str, list[str]]:
 
 
 def revoke_mcp_tokens(sid: str, st: dict) -> list[str]:
-    """HOOK (F7, LIF-5, MCP-6): drop the MCP tokens of the session and stop its MCP wiring. There is no MCP registry yet, so this
-    revokes nothing and returns []. F7 replaces the body; kill_session already calls it first, before egress is closed."""
-    return []
+    """LIF-5, MCP-6: drop the MCP access of the session (the egress file, the servers in `.mcp.json`, the token variables of the running
+    tmux server; the container env goes with the container). Returns the server ids dropped, [] when it had none. `kill_session` calls
+    it first, before egress is closed; `stop_session` calls the same function, so a second call revokes nothing and audits nothing."""
+    return mcpreg.revoke(None, sid, "kill", audit_user())
 
 
 def kill_session(cfg: Config, sid: str, user: str | None = None) -> dict:
@@ -790,7 +798,7 @@ def sleep_session(cfg: Config, sid: str, idle_s: float | None = None) -> dict:
     return st
 
 
-WAKE_KEEP = ("group", "template", "parent", "mcp", "budget_usd", "ttl", "task", "name", "harness")
+WAKE_KEEP = ("group", "template", "parent", "mcp", "budget_usd", "ttl", "task", "name", "harness", "egress")
 
 
 def wake_session(cfg: Config, config_path, sid: str, user: str) -> dict:
@@ -805,6 +813,8 @@ def wake_session(cfg: Config, config_path, sid: str, user: str) -> dict:
         raise ConfigError(f"session {sid} has no workspace any more; start a new session instead")
     slept_at = st["slept_at"]
     fl = {k: st[k] for k in WAKE_KEEP if st.get(k) not in (None, "", [])}
+    if st.get("mcp_dropped") and not fl.get("mcp"):
+        fl["mcp"] = list(st["mcp_dropped"])        # stop and kill moved the servers here; the owner's token must still exist (start checks)
     fl["owner"] = st.get("owner") or current_user()
     try:
         if st.get("mode") == "gateway":
@@ -813,6 +823,7 @@ def wake_session(cfg: Config, config_path, sid: str, user: str) -> dict:
                                                   mount_names=[mount_name(m) for m in st.get("sources") or []], resume=sid)
         else:
             new = start_session(cfg, list(st.get("nodes") or []), image=st.get("image") or IMAGE, fleet=fl,
+                                mirrors=st.get("egress") == "mirrors",       # F6 follow-up: a woken session keeps its egress profile
                                 mount_names=[mount_name(m) for m in st.get("sources") or []], resume=sid)
     except Exception:
         try:

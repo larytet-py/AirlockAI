@@ -164,7 +164,7 @@ def spawn(cfg: Config, config_path, req: dict, user: str) -> dict:
     try:
         for i in range(p["count"]):
             fl = {"owner": user, "group": p["group"], "template": p["template"], "mcp": p["mcp"], "budget_usd": p["budget_usd"],
-                  "ttl": p["ttl"], "task": p["task"], "name": p["names"][i], "harness": p["harness"]}
+                  "ttl": p["ttl"], "task": p["task"], "name": p["names"][i], "harness": p["harness"], "egress": p["egress"]}
             try:
                 if p["kind"] == "node":
                     st = session.start_session(cfg, [p["target"]], image=p["image"], mirrors=p["egress"] == "mirrors", fleet=fl,

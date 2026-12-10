@@ -36,6 +36,26 @@ templates:
     harness: claude
     image: agent:wide
     egress: mirrors
+  tooled:
+    description: With the docs and wiki MCP servers
+    harness: claude
+    image: agent:dev
+    egress: model
+    mcp: [docs, wiki]
+mcp_servers:
+  docs:
+    name: Docs
+    url: "https://mcp.example.test/mcp"
+    tools: {search: read, publish: mutating}
+  wiki:
+    name: Wiki
+    url: "https://wiki.example.test:8443/mcp"
+    production: true
+    tools: {read_page: read, edit_page: mutating}
+  gate:
+    url: "https://gate.example.test/mcp"
+    auth: oauth-gateway
+    tools: {ping: read}
 """
 ROLES = """fleet:
   user_header: X-Remote-User
@@ -46,6 +66,7 @@ ROLES = """fleet:
 # ids: the app wants hex ids for peek and the audit page
 RUNNING, BLOCKED_GW, DONE, STOPPED, MARKUP, BLOCKED_SB = "aaaaaa11", "bbbbbb22", "cccccc33", "dddddd44", "eeeeee55", "ffffff66"
 HIDDEN = "abcabc77"
+MCPS, MCPS_HIDDEN = "ab12ab12", "cd34cd34"      # sessions of the MCP app: started from template `tooled` with docs connected
 EVIL = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>'
 
 DOCKER = r'''#!__PY__
@@ -165,6 +186,30 @@ class Site:
         if up:
             self.running.append(sid)
             self.flush()
+        return st
+
+    def token(self, user: str, server: str, value: str) -> None:
+        """A token in the user's own store (the file the product reads: <home>/mcp/tokens/<user>.json, 0600 in a 0700 directory)."""
+        d = self.home / "mcp" / "tokens"
+        d.mkdir(parents=True, exist_ok=True)
+        for p in (d.parent, d):
+            p.chmod(0o700)
+        f = d / f"{user}.json"
+        cur = json.loads(f.read_text()) if f.exists() else {}
+        f.write_text(json.dumps({**cur, server: value}))
+        f.chmod(0o600)
+
+    def mcp_session(self, sid: str, servers=("docs",), **kw):
+        """A running session started from template `tooled` with `servers` connected (record, workspace, .mcp.json and egress file)."""
+        ws = self.home / "ws" / sid
+        ws.mkdir(parents=True, exist_ok=True)
+        hosts = {"docs": "mcp.example.test:443", "wiki": "wiki.example.test:8443"}
+        st = self.session(sid, template="tooled", mcp=list(servers), egress_file=True, allow_base=["api.anthropic.com:443"],
+                          allow=["api.anthropic.com:443"] + [hosts[s] for s in servers], **kw)
+        egress = self.home / "sessions" / sid / "egress"
+        egress.mkdir(parents=True, exist_ok=True)
+        (egress / "allow").write_text("".join(hosts[s] + "\n" for s in servers))
+        (ws / ".mcp.json").write_text(json.dumps({"mcpServers": {s: {"type": "http", "url": "x"} for s in servers}}))
         return st
 
     def flush(self) -> None:

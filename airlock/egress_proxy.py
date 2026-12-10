@@ -2,6 +2,9 @@
 
 Runs in its own container with two networks (agent-internal and outbound). Stdlib only, so it
 runs in a plain python image. ALLOW="api.anthropic.com:443,10.0.1.11:22"
+
+ALLOW_FILE=/egress/allow adds a file of `host:port` lines (an MCP registry server per line) that is read on every connection, so the
+controller can add or remove a server of a running session by replacing the file. A missing or unreadable file adds nothing.
 """
 import asyncio
 import ipaddress
@@ -10,7 +13,20 @@ import socket
 import sys
 
 ALLOW = {a.strip().lower() for a in os.environ.get("ALLOW", "").split(",") if a.strip()}
+ALLOW_FILE = os.environ.get("ALLOW_FILE", "")
 BAD_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "169.254.0.0/16", "::1/128", "fe80::/10")]
+
+
+def allowed(target):
+    if target in ALLOW:
+        return True
+    if not ALLOW_FILE:
+        return False
+    try:
+        with open(ALLOW_FILE) as f:
+            return target in {ln.strip().lower() for ln in f if ln.strip()}
+    except OSError:
+        return False
 
 
 def log(*a):
@@ -51,7 +67,7 @@ async def handle(cr, cw):
         target = parts[1].lower()
         host, _, port = target.rpartition(":")
         host = host.strip("[]")
-        if target not in ALLOW:
+        if not allowed(target):
             log("DENY", peer, target)
             cw.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
             return
