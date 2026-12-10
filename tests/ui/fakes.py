@@ -1,0 +1,165 @@
+"""Builds a throw-away AIRLOCK_HOME (sessions, audit, hook state), a config file and a fake `docker`, `kubectl` and `ssh` for the browser tests.
+
+Nothing here touches the real ~/.airlock: the app subprocess gets AIRLOCK_HOME, AIRLOCK_CONFIG and HOME pointing into a temp directory."""
+import json
+import os
+import stat
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from fleet_helpers import fake_approval, fake_session, write_hook_state  # noqa: E402
+
+BASE = """version: 1
+nodes:
+  - {name: JohnTestApi, host: 10.0.1.11}
+  - {name: JaneTestApi, host: 10.0.1.12}
+environments:
+  - name: uat
+    kube_context: uat-ctx
+    exec: {mode: direct}
+    tools:
+      - kubernetes: {mode: read, namespaces: [app]}
+"""
+ROLES = """fleet:
+  user_header: X-Remote-User
+  default_visibility: private
+  users: {olga: operator, vera: viewer}
+"""
+
+# ids: the app wants hex ids for peek and the audit page
+RUNNING, BLOCKED_GW, DONE, STOPPED, MARKUP, BLOCKED_SB = "aaaaaa11", "bbbbbb22", "cccccc33", "dddddd44", "eeeeee55", "ffffff66"
+HIDDEN = "abcabc77"
+EVIL = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>'
+
+DOCKER = r'''#!__PY__
+"""fake docker: answers from the canned files in $FAKE_DOCKER_DIR (running.txt, panes/<sid>.txt, sends.log)."""
+import json, os, sys
+d = os.environ["FAKE_DOCKER_DIR"]
+a = sys.argv[1:]
+running = set(open(d + "/running.txt").read().split()) if os.path.exists(d + "/running.txt") else set()
+if a[:1] == ["inspect"]:
+    for n in a[1:]:
+        if n.startswith("air-agent-") and n[len("air-agent-"):] in running:
+            print("/" + n + " true")
+elif a[:1] == ["stats"]:
+    for n in a[1:]:
+        if n.startswith("air-agent-") and n[len("air-agent-"):] in running:
+            print(n + "|2.5%|120MiB / 2GiB")
+elif a[:1] == ["exec"] and len(a) > 3 and a[2] == "tmux":
+    sid = a[1].removeprefix("air-agent-")
+    if sid not in running:
+        sys.stderr.write("Error: no such container\n"); sys.exit(1)
+    if a[3] == "capture-pane":
+        p = d + "/panes/" + sid + ".txt"
+        if not os.path.exists(p):
+            sys.stderr.write("can't find session: main\n"); sys.exit(1)
+        sys.stdout.write(open(p).read())
+    elif a[3] == "send-keys":
+        with open(d + "/sends.log", "a") as f:
+            f.write(json.dumps([sid] + a[4:]) + "\n")
+    elif a[3] == "list-clients":
+        p = d + "/clients/" + sid + ".txt"
+        sys.stdout.write(open(p).read() if os.path.exists(p) else "/dev/pts/1: main [80x24 xterm]\n")
+else:
+    pass
+'''
+KUBECTL = '#!/bin/sh\nif [ "$1" = config ]; then echo uat-ctx; exit 0; fi\necho "Unable to connect to the server (fake)" >&2\nexit 1\n'
+
+
+def write_exe(path: Path, text: str) -> None:
+    path.write_text(text.replace("__PY__", sys.executable))
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+
+class Site:
+    """One home directory plus the config and fakes of one app instance."""
+
+    def __init__(self, root: Path, extra_cfg: str = "", visibility: str = ""):
+        self.root = root
+        self.home = root / "home"
+        self.bin = root / "bin"
+        self.docker = root / "docker"
+        for p in (self.home / "sessions", self.home / "audit", self.bin, self.docker / "panes", self.docker / "clients"):
+            p.mkdir(parents=True)
+        write_exe(self.bin / "docker", DOCKER)
+        write_exe(self.bin / "kubectl", KUBECTL)
+        write_exe(self.bin / "ssh", "#!/bin/sh\necho 'ssh: fake, no network' >&2\nexit 255\n")
+        self.config = root / "airlock.yaml"
+        self.config.write_text(BASE + extra_cfg)
+        self.running: list[str] = []
+        self.seed(visibility)
+
+    def env(self) -> dict:
+        e = {k: v for k, v in os.environ.items() if k not in ("USER_NAME", "USER_PASSWORD", "AIRLOCK_USER", "CLAUDE_CODE_OAUTH_TOKEN")}
+        e.update(AIRLOCK_HOME=str(self.home), AIRLOCK_CONFIG=str(self.config), HOME=str(self.root / "userhome"), AIRLOCK_USER="alice",
+                 FAKE_DOCKER_DIR=str(self.docker), PATH=f"{self.bin}{os.pathsep}{e.get('PATH', '')}", PYTHONUNBUFFERED="1")
+        (self.root / "userhome").mkdir(exist_ok=True)
+        return e
+
+    # ---- records
+    def session(self, sid, mode="sandbox", status="running", up=True, **kw):
+        extra = {"started_at": time.time() - 3600, "owner": "alice", **kw}
+        if mode == "gateway":
+            extra.setdefault("environment", "uat")
+        st = fake_session(self.home, sid, mode, status, **extra)
+        if up:
+            self.running.append(sid)
+            self.flush()
+        return st
+
+    def flush(self) -> None:
+        (self.docker / "running.txt").write_text("\n".join(f"{s}" for s in self.running))
+
+    def pane(self, sid: str, text: str) -> None:
+        (self.docker / "panes" / f"{sid}.txt").write_text(text)
+
+    def sends(self) -> list:
+        f = self.docker / "sends.log"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def audit(self, sid: str, n: int = 3) -> None:
+        """A real hash-chained audit file (written with the product's own Audit class, in this process, into the temp home)."""
+        from airlock import audit as A  # noqa: PLC0415
+        old, A.HOME = A.HOME, self.home
+        try:
+            a = A.Audit(sid)
+            for i in range(n):
+                a.log("agent", "tool.call" if i % 2 == 0 else "egress.allow", tool="kubectl_get", host="example.invalid")
+        finally:
+            A.HOME = old
+
+    def hook(self, sid: str, state: str, detail: str = "") -> None:
+        """The agent hook state file; stamped hours ahead so a long test run never makes it stale (older than 10 minutes is ignored)."""
+        write_hook_state(self.home / "sessions" / sid, state, ts=time.time() + 6 * 3600, detail=detail)
+
+    def approval(self, sid: str, **kw) -> dict:
+        return fake_approval(self.home / "sessions" / sid / "inbox", **kw)
+
+    def new_done(self, sid: str) -> None:
+        """A running session that finished and was not seen yet (hook idle after a remembered working)."""
+        self.session(sid, name=f"fin-{sid[:4]}", task="finished task")
+        self.hook(sid, "idle", "finished")
+        (self.home / "sessions" / sid / "fleet-state.json").write_text(json.dumps({"raw": "working", "since": time.time() - 600, "done_at": None}))
+
+    def seed(self, visibility: str = "") -> None:
+        v = {"visibility": visibility} if visibility else {}
+        self.session(RUNNING, name="build-api", task="refactor the api", **v)
+        self.hook(RUNNING, "working", "editing files")
+        self.pane(RUNNING, "$ claude\nhello from the fake pane\n")
+        self.session(BLOCKED_GW, mode="gateway", name="gw-uat", task="check pods", **v)
+        fake_approval(self.home / "sessions" / BLOCKED_GW / "inbox", tool="kubectl_delete", risk="mutating", args={"pod": "web-1", "ns": "app"})
+        self.session(DONE, name="docs", task="write the docs", **v)
+        self.hook(DONE, "idle", "finished")
+        (self.home / "sessions" / DONE / "fleet-state.json").write_text(json.dumps({"raw": "working", "since": time.time() - 600, "done_at": None}))
+        self.session(STOPPED, status="stopped", up=False, name="old", ended_at=time.time() - 7200, **v)
+        self.session(MARKUP, name=EVIL, task=EVIL, **v)
+        self.hook(MARKUP, "working", EVIL)
+        self.pane(MARKUP, EVIL + "\n<b>bold</b> &amp; text\n")
+        self.session(BLOCKED_SB, name="needs-ok", task="waiting", **v)
+        self.hook(BLOCKED_SB, "blocked", "waiting for a permission")
+        self.pane(BLOCKED_SB, "Allow this command? (y/n)\n")
+        for sid in (RUNNING, BLOCKED_GW, DONE, STOPPED):
+            self.audit(sid)

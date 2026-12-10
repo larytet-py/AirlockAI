@@ -26,7 +26,7 @@ KIT_CSS = """
 [hidden]{display:none!important}body{background:Canvas;color:CanvasText;overflow-x:hidden}
 h2{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap}
 .hint{color:var(--muted);font-size:.85rem;font-weight:400}
-.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;max-width:100%}
+.tablewrap+.tablewrap{margin-top:.8rem}.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;max-width:100%}
 .tablewrap table{border-collapse:collapse;width:100%;min-width:760px}
 .tablewrap th,.tablewrap td{border-bottom:1px solid var(--line);padding:.45rem .55rem;text-align:left;vertical-align:top}
 .tablewrap th{font-size:.78rem;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em;vertical-align:middle}
@@ -39,6 +39,7 @@ tr.linked{background:color-mix(in srgb,var(--accent) 16%,transparent)!important}
 .sub{color:var(--muted);font:.78rem var(--mono)}.sub a{color:inherit}
 .chip{display:inline-flex;align-items:center;gap:.35rem;padding:.1rem .55rem;border-radius:999px;background:var(--chipbg);font-size:.82rem;
 white-space:nowrap;border:1px solid transparent;color:CanvasText;font-family:inherit;line-height:1.4}
+@media (max-width:640px){.chip{white-space:normal;max-width:100%;text-align:left}}
 .chip .dot{width:.55rem;height:.55rem;border-radius:50%;background:currentColor;flex:none}
 .chip.c-ok{color:var(--ok)}.chip.c-bad{color:var(--bad)}.chip.c-warn{color:var(--warn)}.chip.c-idle{color:var(--muted)}
 .chip .t{color:CanvasText}

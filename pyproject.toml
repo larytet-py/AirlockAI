@@ -25,6 +25,7 @@ airlock = "airlock.cli:main"
 [dependency-groups]
 dev = [
     "httpx2>=2.13.1",
+    "playwright>=1.65.3",
     "pytest>=8",
 ]
 
@@ -39,5 +40,6 @@ packages = ["airlock"]
 markers = [
   "integration: needs docker and a real test node (AIRLOCK_CONFIG)",
   "req(id): the SRS requirement id (docs/fleet/FLEET_SRS.md) this test verifies",
+  "ui: browser tests (Playwright and Chromium, tests/ui); run with `uv run pytest -m ui`",
 ]
-addopts = "-m 'not integration'"
+addopts = "-m 'not integration and not ui'"

@@ -20,7 +20,7 @@ from .ui_kit import KIT_CSS
 e = html.escape
 
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AirlockAI - Peek @SID@</title>
-<style>@BASE@@KIT@
+<style>@BASE@@KIT@body{font:14px system-ui;margin:0}
 .peek{display:flex;flex-direction:column;height:calc(100vh - 2rem)}.peek pre{flex:1;min-height:8rem;margin:.4rem 0;padding:.6rem;overflow:auto;
 background:#000;color:#ddd;border-radius:8px;font:12.5px/1.35 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
 .peek .bar{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}.peek .send{display:flex;gap:.4rem}.peek .send input{flex:1;min-width:10rem}

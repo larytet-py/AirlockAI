@@ -413,7 +413,7 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
         return back(go, to)
 
     # ------------------------------------------------------------------ Settings > Access
-    PAGE = """<!doctype html><meta charset=utf-8><title>AirlockAI - Access</title><style>{base_css}{css}{xcss}</style>
+    PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AirlockAI - Access</title><style>{base_css}{css}{xcss}.tablewrap{{overflow-x:auto;max-width:100%}}</style>
 {nav}<main><p class=err>{error}</p><p class=subnav><a href=/settings>General</a><b>Access</b></p>
 <h2>Approved access <small class=lbl>(routes and query patterns, per environment; new ones arrive as proposals in the PROD tab)</small></h2>
 <p class=ktabs>{ktabs}</p>
@@ -426,7 +426,7 @@ def make_access(app: FastAPI, config_path, nav_html, base_css: str, back) -> dic
 <select name=action><option value=disable>Disable<option value=enable>Enable<option value=remove>Remove<option value=export>Export YAML
 <option value=propose>Propose for environment...</select><select name=env>{env_opts}</select>
 <button data-arm="Remove? History stays in the audit log." data-arm-if="action=remove">Apply</button></form>
-<table><tr><th><input type=checkbox onchange="selAll(this,'sel')"><th>Name<th>Environments<th>Query<th>Approved{stat_head}</tr>{rows}</table>
+<div class=tablewrap><table><tr><th><input type=checkbox onchange="selAll(this,'sel')"><th>Name<th>Environments<th>Query<th>Approved{stat_head}</tr>{rows}</table></div>
 <p>{pager}</p>
 <details><summary>Import YAML</summary><form method=post action=/settings/access/import class=add><textarea name=yaml rows=6 cols=90
 placeholder="query_patterns:\\n  - name: ..."></textarea><br><button>Import</button></form></details>
@@ -524,14 +524,14 @@ placeholder="query_patterns:\\n  - name: ..."></textarea><br><button>Import</but
                         f'height:{max(2, int(60 * d[1] / top))}px;background:{"#d33" if d[2] else "#2a6df4"}"></div>' for d in days)
         hist = "".join(f'<tr><td>v{h["version"]}<td>{fmt_ts(h["updated_at"])}<td>{e(h["updated_by"])}<td><code class=ed>{e(tpl_text(h["template"]))}</code></tr>'
                        for h in reversed(st.history(name)))
-        return HTMLResponse(f'<!doctype html><meta charset=utf-8><title>{e(name)}</title><style>{base_css}{CSS}table{{border-collapse:collapse}}'
+        return HTMLResponse(f'<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>{e(name)}</title><style>{base_css}{CSS}table{{border-collapse:collapse}}.tablewrap{{overflow-x:auto;max-width:100%}}'
                             f'td,th{{border-bottom:1px solid #8884;padding:.35rem;text-align:left;vertical-align:top}}.lbl{{color:#888}}</style>'
                             f'{nav_html("settings")}<main><p class=subnav><a href=/settings>General</a><a href="/settings/access?kind={A.ROUTE_KIND[p.kind]}">Access</a></p>'
                             f'<h2>{e(name)} <small class=lbl>{e(p.kind)}, route {e(p.route or "default")}</small></h2><p>{e(p.description)}</p>'
-                            f'<table><tr>{STAT_HEAD}</tr><tr>{stat_cells(s)[0:]}</tr></table>'
+                            f'<div class=tablewrap><table><tr>{STAT_HEAD}</tr><tr>{stat_cells(s)[0:]}</tr></table></div>'
                             f'<h3>Calls per day, last 30 days</h3><div style="height:64px">{chart}</div>'
-                            f'<h3>Recent calls</h3><table><tr><th>Time<th>Session<th>Environment<th>Outcome<th>ms<th>Rows<th>Version<th></tr>{calls or "<tr><td colspan=8 class=lbl>No calls yet.</tr>"}</table>'
-                            f'<h3>Versions</h3><table><tr><th>Version<th>Saved<th>By<th>Query</tr>{hist}</table></main>')
+                            f'<h3>Recent calls</h3><div class=tablewrap><table><tr><th>Time<th>Session<th>Environment<th>Outcome<th>ms<th>Rows<th>Version<th></tr>{calls or "<tr><td colspan=8 class=lbl>No calls yet.</tr>"}</table></div>'
+                            f'<h3>Versions</h3><div class=tablewrap><table><tr><th>Version<th>Saved<th>By<th>Query</tr>{hist}</table></div></main>')
 
     @app.post("/settings/access/import")
     def access_import(yaml_text: str = Form("", alias="yaml")):

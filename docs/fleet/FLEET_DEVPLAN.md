@@ -93,6 +93,8 @@ Size: large.
 
 Follow-ups from F4: the node, environment and source-folder edit endpoints and the Settings page are not role-checked (only session endpoints and the quota edit are); extend `can` with an `admin` action for them in F5, since spawn touches the same pages. Spend per user (NOD-4) is n/a until a cost source exists (phase 2, OBS-2).
 
+Follow-ups from F10: node-row controls and the PROD decision buttons are still shown to viewers (the server refuses with 403); hide them, and add a PROD-as-viewer browser case. The peek API does not expose the blocked state, so the send button is not disabled for a blocked session (the server refuses); expose `state` in the peek response and disable the button. The browser fixture runs a locally installed Chromium revision; pin the Playwright version to match when CI exists.
+
 ### F5. Templates, spawn, groups, idle TTL, kill (LIF-1, 2, 4, 5, FLT-11, API-2 part)
 
 Goal: one-click, bounded starts and a real stop button.

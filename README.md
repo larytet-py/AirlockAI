@@ -142,6 +142,15 @@ Tests: `uv run pytest` (unit). Acceptance against a real test node:
 `AIRLOCK_CONFIG=local/test-node.yaml uv run pytest -m integration tests/test_acceptance_mode1.py`
 (`AIRLOCK_ACCEPT_KUBE=1` adds the kubectl-over-token step).
 
+### Browser tests
+
+`uv run pytest -m ui` drives the real console in Chromium (Playwright, a dev dependency; the default run skips them). Every page is opened at
+1280 and 390 px and must have no console error, failed request or horizontal overflow; key interactions (inbox, peek and send, bulk bar, keys,
+roles) are exercised. They start the app on a loopback port with a temporary `AIRLOCK_HOME` and a fake `docker`, `kubectl` and `ssh` on `PATH`,
+so they need no docker, network or AWS, and never touch `~/.airlock`. Needs a Chromium: `uv run playwright install chromium`, or an installed
+one under `~/.cache/ms-playwright` (or `AIRLOCK_UI_CHROMIUM=/path/to/chrome`). Screenshots land in `tests/ui/shots/<page>-<width>.png` (git-ignored)
+for a person to review.
+
 ## Quick start (Mode 2)
 
 ```

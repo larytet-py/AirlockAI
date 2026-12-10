@@ -18,7 +18,7 @@ from .ui_kit import KIT_CSS, chip, kit_tail
 
 e = html.escape
 
-CSS = """.inb td.args pre{margin:.2rem 0 0;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;max-height:9rem;overflow:auto}
+CSS = """body{font:14px system-ui;margin:0}.inb td.args pre{margin:.2rem 0 0;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;max-height:9rem;overflow:auto}
 .inb .acts{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}.inb form{display:inline}.inb .k{font-size:.78rem;color:var(--muted)}
 .inb .empty{padding:1rem;color:var(--muted)}.err{color:#d33}.okmsg{color:#2a9d4a}.err:empty,.okmsg:empty{display:none}"""
 

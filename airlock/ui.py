@@ -18,7 +18,7 @@ import time
 from urllib.parse import quote
 
 from fastapi import FastAPI, Form, HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from . import awsimport, fleet, inbox, nodeaccess, nodestats, session, sources, sshaccess
 from .ui_roles import (SHARED_HOST_NOTICE, Guard, arrange, filter_bar, header_row, norm_group, norm_who, quotas_html)
@@ -134,12 +134,15 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     the agent cell shows its state chip (reason as tooltip) and flag tags, and the owner has a column."""
     sid, name, status = s["id"], s.get("name", ""), s["status"]
     live, dead = status == "running", session_dead(s)
-    namecell = edit_name(name or sid, f"/sessions/{sid}/name", field="name", value=name, pattern=SESSION_NAME_PATTERN,
-                         placeholder="name (ssh host)", title="Click to name this session (the name works as the ssh host)", required=False, size=18)
+    write = fleet.can(fleet.acting(), "send", s, fleet.CFG.get())     # GOV-1: a viewer sees the row and may peek, nothing more
+    namecell = (edit_name(name or sid, f"/sessions/{sid}/name", field="name", value=name, pattern=SESSION_NAME_PATTERN,
+                          placeholder="name (ssh host)", title="Click to name this session (the name works as the ssh host)", required=False, size=18)
+                if write else f'<b>{e(name or sid)}</b>')
     sub = f'<span class=sub>{e(sid)}</span>' if name else ""
     # `ssh <name or id>` once `airlock ssh setup` put the Include in ~/.ssh/config; until then the -F form, which works as pasted
-    pill = f'<div data-liveonly>{copy_pill(sshaccess.command(s))}</div>' if live and s.get("ssh") else ""
+    pill = f'<div data-liveonly>{copy_pill(sshaccess.command(s))}</div>' if live and s.get("ssh") and write else ""
     err = f'<div class=sub style="color:var(--bad);font-family:inherit">{e(s["error"])}</div>' if s.get("error") else ""
+    tick = (f'<input type=checkbox class=rowsel name=ssel value="{e(sid)}" form={form} aria-label="Select session {e(name or sid)}">' if write else "")
     rm_attrs = f'form=act formaction="{e(rm)}" name=ssel value="{e(sid)}"'
     if fr is None:
         fr = fleet.collect_one(s)
@@ -150,33 +153,38 @@ def session_row(s: dict, *, kind: str, form: str, rm: str, stop: str, metrics: s
     elif fr.state == "stopped":
         # stopped, stuck in cleanup, start never finished, or the agent container is gone: one click removes it
         live, dead = False, True
-        agent = state_chip(fr, rm_attrs=rm_attrs)
+        agent = state_chip(fr, rm_attrs=rm_attrs if write else "")
     else:
         agent = state_chip(fr)
     agent += (" " if fr.flags else "") + flag_tags(fr)
     owner = e(fr.owner) + (f'<small class=sub>{e(fr.group)}</small>' if fr.group else "")
     opens = ""
-    if live:
+    if live and not write:
+        opens = f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/peek" target=_blank rel=noopener>peek &#x2197;</a>'
+    elif live:
         opens = (f'<a class=lnk data-liveonly data-claude href="/sessions/{e(sid)}/term?cmd=claude" target=_blank rel=noopener>claude &#x2197;</a>'
                  f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/term" target=_blank rel=noopener>shell &#x2197;</a>'
                  f'<a class=lnk data-liveonly href="/sessions/{e(sid)}/peek" target=_blank rel=noopener>peek &#x2197;</a>')
     busy = status == "stopping" or (status == "starting" and not dead)
     items = []
-    if live:
+    if live and not write:
+        items.append(mi_link("Peek", f"/sessions/{sid}/peek", newtab=True, extra="data-show=live"))
+    elif live:
         items += [mi_link("Open claude", f"/sessions/{sid}/term?cmd=claude", newtab=True, key="Enter", extra="data-show=live"),
                   mi_link("Peek and send", f"/sessions/{sid}/peek", newtab=True, extra="data-show=live"),
                   mi_link("Open shell", f"/sessions/{sid}/term", newtab=True, extra="data-show=live")]
-    items += [mi_act("Name this session", "rename"), "-"]
-    if live:
+    if write:
+        items += [mi_act("Name this session", "rename"), "-"]
+    if live and write:
         items.append(mi_post("Stop only", stop, "ssel", sid, show="live"))
-    if not busy:
+    if not busy and write:
         items.append(mi_post("Stop & remove" if live else "Remove", rm, "ssel", sid, arm="Stop & remove?" if live else "", danger=True, key="Del",
                              extra="data-rm"))
     return (f'<tr data-kind={kind} data-key="{e(sid)}" data-sid="{e(sid)}" data-life="{e(status)}" data-live=0 data-dead={1 if dead else 0} data-state="{e(fr.state)}" '
             f'data-nodes="{e(",".join(s.get("nodes", [])))}" data-targets="{e(",".join(s.get("nodes", [])) or s.get("environment", ""))}" data-rmform=act data-rmaction="{e(rm)}">'
-            f'<td><input type=checkbox class=rowsel name=ssel value="{e(sid)}" form={form} aria-label="Select session {e(name or sid)}">'
+            f'<td>{tick}'
             f'<td>{namecell}{sub}{pill}{f"<div class=opens>{opens}</div>" if opens else ""}{err}<td data-f=agent>{agent}<td data-f=owner>{owner}<td>{metrics if live else "<span class=hint>&ndash;</span>"}<td>{e(where)}{extra}'
-            f'<td>{kebab(name or sid)}{menu(name or sid, items)}</tr>')
+            f'<td>{kebab(name or sid) + menu(name or sid, items) if items else ""}</tr>')
 
 
 def prune_button(action: str, dead: int) -> str:
@@ -306,6 +314,10 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
         resp.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
         return resp
 
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return Response(status_code=204)        # no icon, and no 404 in the browser console
+
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, error: str = "", tab: str = "", info: str = "", who: str = "", group: str = ""):
         if tab != "ec2" and request.cookies.get("airlock_tab") == "prod":
@@ -390,11 +402,15 @@ def make_app(config_path=None, ui_token: str | None = None) -> FastAPI:
             bar_btn("Stop only", "sbulk", "/sessions/bulk-stop", need="live", only=True),
             bcast_field("sbulk")])
         n_run = sum(1 for s in sandbox if s["status"] == "running")
-        return PAGE.format(nodes=rows, sessions=srows, error=e(error), info=e(info), aws_link=aws_link, nav=nav_html("ec2"), base_css=BASE_CSS,
+        page = PAGE.format(nodes=rows, sessions=srows, error=e(error), info=e(info), aws_link=aws_link, nav=nav_html("ec2"), base_css=BASE_CSS,
                            kit_css=KIT_CSS, kit=kit_tail(), node_hint=f"{len(cfg.nodes)} node{'s' if len(cfg.nodes) != 1 else ''}",
                            sess_hint=f"{n_run} running", prune=prune_button("/sessions/prune", sum(1 for s in sandbox if session_dead(s))),
                            node_bar=node_bar, sess_bar=sess_bar).replace("<div class=tablewrap><table id=sess", filter_bar("/?tab=ec2", who, group)
                                                                                            + "<div class=tablewrap><table id=sess", 1)
+        if not fleet.can_start(me, cfg):                                   # GOV-1: a viewer cannot add nodes either
+            page = re.sub(r"<button type=button class=btn data-show-form=addnode.*?</button>", "", page, count=1, flags=re.S)
+            page = re.sub(r"<form id=addnode .*?</form>", "", page, count=1, flags=re.S)
+        return page
 
     SETTINGS = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>AirlockAI - Settings</title>
 <style>{base_css}{kit_css}body{{font:14px system-ui;margin:0}}
