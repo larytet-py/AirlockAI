@@ -194,7 +194,7 @@ def start_gateway_session(cfg: Config, config_path, env_name: str, *, model_logi
         audit.log("controller", "session.error", error=st["error"])
         stop_session(cfg, sid)
         raise
-    save_state(st)
+    save_state(st, keep_edits=True)
     sshaccess.write_config()
     return st
 

@@ -156,12 +156,43 @@ def load_state(sid: str) -> dict:
     return json.loads(p.read_text())
 
 
-def save_state(st: dict) -> None:
-    p = state_path(st["id"])
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp")           # atomic: a concurrent reader (the limit check of a parallel start) never sees half a file
-    tmp.write_text(json.dumps(st, indent=2))
-    os.replace(tmp, p)
+_STATE_LOCK = threading.RLock()
+
+
+def edit_state(sid: str, change) -> dict:
+    """Read, change and write the record as one step. Use it for an edit made while the session may be starting: the start holds
+    its own copy of the record and writes it whole, so a plain load, change and save of another thread or process could lose
+    (or overwrite) a change. `change(st)` returns nothing; the saved record is returned."""
+    with _STATE_LOCK:
+        st = load_state(sid)
+        change(st)
+        save_state(st)
+        return st
+
+
+# Fields that people edit while a session is starting (the rename); a start keeps what is on disk for them.
+EDITED_WHILE_STARTING = ("name",)
+
+
+def save_state(st: dict, keep_edits: bool = False) -> None:
+    """Write the record. `keep_edits` (the start's own saves, whose copy of the record is older than the file): take the
+    fields in EDITED_WHILE_STARTING from the file first, so a rename made during the start is not lost."""
+    with _STATE_LOCK:
+        p = state_path(st["id"])
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if keep_edits and p.exists():
+            try:
+                disk = json.loads(p.read_text())
+            except ValueError:
+                disk = {}
+            for k in EDITED_WHILE_STARTING:
+                if k in disk:
+                    st[k] = disk[k]
+                else:
+                    st.pop(k, None)
+        tmp = p.with_name(p.name + ".tmp")           # atomic: a concurrent reader (the limit check of a parallel start) never sees half a file
+        tmp.write_text(json.dumps(st, indent=2))
+        os.replace(tmp, p)
     from . import fleet                          # a changed record makes the 2 s cache of the fleet list stale
     fleet.invalidate()
 
@@ -397,7 +428,7 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
             if not acc.ready:
                 raise RuntimeError(f"{n.name}: {acc.detail}")
             st.setdefault("access", {})[n.name] = {"expires": acc.expires}
-            save_state(st)
+            save_state(st, keep_edits=True)
         write_session_files(st, nodes, ips)
         base_allow = allowlist(cfg, nodes, ips, mirrors)
         mcpreg.apply_start(st, prep, base_allow)         # `.mcp.json`, the egress file and the allowlist: the template's servers and their hosts only
@@ -412,7 +443,7 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
         gtoken = secrets.token_urlsafe(32)
         repos = gitmcp.pins(st["sources"])
         st["gitmcp"] = {**gitmcp.start(sid, repos, hashlib.sha256(gtoken.encode()).hexdigest(), gip, d), "repos": repos}
-        save_state(st)
+        save_state(st, keep_edits=True)
         relay = ["-e", f"RELAY={gitmcp.PORT_RELAY}={gip}:{st['gitmcp']['port']}"]
         (ws / ".mcp-git.json").write_text(json.dumps({"mcpServers": {"airlock": {
             "type": "http", "url": "${MCP_URL}", "headers": {"Authorization": "Bearer ${MCP_TOKEN}"}}}}, indent=2))
@@ -447,11 +478,11 @@ def start_session(cfg: Config, node_names: list[str], *, model_login: bool = Tru
         audit.log("controller", "session.running", **_audit_nodes(st), allow=allow, containers=st["containers"])
     except Exception as e:
         st["error"] = redact(str(e))
-        save_state(st)
+        save_state(st, keep_edits=True)
         audit.log("controller", "session.error", **_audit_nodes(st), error=st["error"])
         stop_session(cfg, sid)
         raise
-    save_state(st)
+    save_state(st, keep_edits=True)
     sshaccess.write_config()
     return st
 

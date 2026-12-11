@@ -5,7 +5,7 @@ import re
 import pytest
 from starlette.testclient import TestClient
 
-from airlock import audit, gwsession, session, ui, ui_prod
+from airlock import audit, gwsession, session, sshaccess, ui, ui_prod
 from airlock import config as C
 import fleet_helpers as H
 from fleet_helpers import FakeDocker, fake_session
@@ -161,3 +161,19 @@ def test_names_are_for_get_pages_only(env):                                     
         r = c.get(path) if method == "get" else c.post(path, data={"text": "x"})
         assert r.status_code in (404, 405, 400, 422) and "location" not in r.headers, (method, path, r.status_code)
     assert c.get(f"/api/fleet/sessions/{A}/peek").status_code != 404
+
+
+@pytest.mark.req("FLT-13")
+def test_rename_during_a_start_is_not_lost_and_does_not_undo_the_start(env):
+    """The start saves its own, older copy of the record; a rename made meanwhile must survive it, and a rename that
+    loaded the record earlier must not write the old status back."""
+    env.sess(A, status="starting")
+    mine = session.load_state(A)                      # the start's copy
+    sshaccess.set_name(A, "finviz2")                  # the rename, while the start is under way
+    mine["status"] = "running"
+    mine["containers"] = ["air-agent-" + A]
+    session.save_state(mine, keep_edits=True)         # the start's last save
+    now = session.load_state(A)
+    assert now["name"] == "finviz2" and now["status"] == "running" and now["containers"] == ["air-agent-" + A]
+    sshaccess.set_name(A, "")                         # clearing a name also goes through the record as one step
+    assert "name" not in session.load_state(A) and session.load_state(A)["status"] == "running"
